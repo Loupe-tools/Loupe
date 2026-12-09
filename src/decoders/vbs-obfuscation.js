@@ -2265,12 +2265,17 @@ const VbsEval = (() => {
   // text), and the strings it hands on as resolved.
   const REWRITE_OUT = 1024 * 1024;
   const RESOLVED_MAX = 8192;
+  // The longest command line a string known in part is read as.
+  const LINE_MAX = 65536;
+  // Known pieces a layer keeps (`notePieces`), at most.
+  const LAYER_KNOWN = 256;
+  const LAYER_KNOWN_CHARS = 64 * 1024;
   const RESOLVED_CHARS = 4 * 1024 * 1024;
   // Layers a run reports, at most (depth first; the rest are left out).
   const MAX_LAYER_RECORDS = 64;
 
   class Rewriter {
-    constructor(vm, budget, room) { this.vm = vm; this.b = budget; this.room = room; this.resolved = []; this.depth = 0; }
+    constructor(vm, budget, room) { this.vm = vm; this.b = budget; this.room = room; this.resolved = []; this.depth = 0; this.prog = null; this.layer = null; }
 
     // A literal for `v`, while the rewrite has room for it.
     lit(v) {
@@ -2283,7 +2288,7 @@ const VbsEval = (() => {
     }
 
     remember(r) {
-      const len = typeof r === 'string' ? r.length : r.v.length;
+      const len = typeof r === 'string' ? r.length : r.v.length + (r.line ? r.line.length : 0);
       if (this.resolved.length >= RESOLVED_MAX || this.room.noted + len > RESOLVED_CHARS) return;
       this.room.noted += len;
       this.resolved.push(r);
@@ -2303,15 +2308,22 @@ const VbsEval = (() => {
       if (isObjOf(v, 'part')) {
         const parts = [];
         for (const x of v.p) {
+          // A piece not known is written as the code it came from; one that
+          // came from nowhere in the text (a procedure's argument when it
+          // was visited, arms that disagree), or from another program's
+          // text (code `Execute` ran), leaves the expression as it was
+          // written.
+          // What is known of it is still noted.
+          if (typeof x !== 'string' && (!x.node || typeof x.node.s !== 'number' || x.node.e <= x.node.s || !this.owns(x.node))) { this.notePieces(v, n, src); return null; }
           const t = typeof x === 'string' ? this.lit(x) : this.text(x.node, src);
-          if (t === null) return null;
+          if (t === null) { this.notePieces(v, n, src); return null; }
           parts.push(t);
         }
         const text = parts.join(' & ');
         const orig = src.slice(n.s, n.e);
         this.b.work(text.length + orig.length);
         if (text.replace(/\s+/g, '') === orig.replace(/\s+/g, '')) return null;
-        for (const x of v.p) if (typeof x === 'string' && x.length >= 3) this.note(x, n);
+        this.notePieces(v, n, src);
         return text;
       }
       return null;
@@ -2322,7 +2334,9 @@ const VbsEval = (() => {
     // literals (`"pow" & "ershell"`, `StrReverse("llehs…")`); one that
     // reads variables, against the whole source (a URL glued from a
     // constant host is not news).
-    note(v, n) {
+    // (`piece`: a known piece of a string known in part, not a whole
+    // string; the string's known start when it starts it, else true.)
+    note(v, n, piece) {
       if (this.resolved.length >= RESOLVED_MAX) return;
       const lits = [];
       let pure = true;
@@ -2336,7 +2350,66 @@ const VbsEval = (() => {
       };
       walk(n);
       this.b.work(seen * 8);
-      this.remember(pure ? { v, lits } : v);
+      this.remember(!piece ? (pure ? { v, lits } : v) : { v, lits: pure ? lits : null, piece: true, line: typeof piece === 'string' ? piece : null });
+    }
+
+    // The known pieces of a string known in part (`v`, the value of `n`),
+    // each read for what it reveals; the one that starts the string is the
+    // start of a command line, which ends at the first unknown. As
+    // jscript-obfuscation.js `notePieces`.
+    notePieces(v, n, src) {
+      let line = null;
+      if (typeof v.p[0] === 'string' && v.p[0].length >= 3) {
+        line = '';
+        for (const x of v.p) {
+          if (typeof x !== 'string') break;
+          line += x;
+          if (line.length > LINE_MAX) { line = null; break; }
+        }
+        if (line !== null) this.b.work(line.length);
+      }
+      for (let i = 0; i < v.p.length; i++) {
+        const x = v.p[i];
+        if (typeof x === 'string' && x.length >= 3) this.note(x, n, i === 0 && line !== null ? line : true);
+      }
+      // (The layer being written keeps them too: its text may not show
+      // them, and its finding reads them, script-eval.js.)
+      const k = this.layer;
+      if (k) {
+        if (!k.known) k.known = [];
+        for (const x of v.p) {
+          if (typeof x !== 'string' || x.length < 3 || k.known.length >= LAYER_KNOWN || (k.knownLen || 0) + x.length > LAYER_KNOWN_CHARS) continue;
+          k.known.push(x);
+          k.knownLen = (k.knownLen || 0) + x.length;
+        }
+      }
+    }
+
+    // Is `node` in the program whose text is being written? Its nodes are
+    // listed once, when a string known in part is first written in it.
+    owns(node) {
+      const p = this.prog;
+      if (!p) return false;
+      if (!p.nodes) {
+        const set = new Set();
+        const stack = [p, p.exprRoot];
+        while (stack.length) {
+          const x = stack.pop();
+          if (!x || typeof x !== 'object' || set.has(x)) continue;
+          set.add(x);
+          if (!(set.size & 1023)) this.b.work(4096);
+          for (const c of childrenOf(x)) stack.push(c);
+        }
+        p.nodes = set;
+      }
+      return p.nodes.has(node);
+    }
+
+    // `n` (or `root`, an Eval's expression) of program `p`.
+    progText(p, n) {
+      const was = this.prog;
+      this.prog = p;
+      try { return this.text(n, p.src); } finally { this.prog = was; }
     }
 
     text(n, src) {
@@ -2384,7 +2457,10 @@ const VbsEval = (() => {
       layer.text = layer.code; // while it is being written (a layer that runs itself)
       if (this.room.out + layer.code.length > REWRITE_OUT) return layer.text;
       const p = layer.prog;
-      const t = p.exprRoot ? this.text(p.exprRoot, p.src) : this.text(p, p.src);
+      const was = this.layer;
+      this.layer = layer;
+      let t;
+      try { t = this.progText(p, p.exprRoot || p); } finally { this.layer = was; }
       this.room.out += t.length;
       layer.text = t;
       return t;
@@ -2429,13 +2505,13 @@ const VbsEval = (() => {
       for (const prog of progs) {
         const rw = new Rewriter(vm, rb, room);
         let text;
-        try { text = rw.text(prog, prog.src); } catch (e) { text = fallback(e, prog.src); }
+        try { text = rw.progText(prog, prog); } catch (e) { text = fallback(e, prog.src); }
         const layers = [];
         let records = 0;
         const conv = (l) => {
           let t;
           try { t = l.text !== null ? l.text : rw.layerText(l); } catch (e) { t = fallback(e, l.code); }
-          return { kind: l.kind, code: l.code, built: l.built, text: t, layers: [] };
+          return { kind: l.kind, code: l.code, built: l.built, text: t, known: l.known || null, layers: [] };
         };
         const walk = (list, into, depth) => {
           for (const l of list) {
@@ -2552,7 +2628,9 @@ Object.assign(EncodedContentDetector.prototype, {
     results.forEach((r, i) => {
       const reg = regions[i];
       const raw = text.slice(reg.s, reg.e);
-      if (r.text === raw && !r.layers.length && !r.stopped) return;
+      // (A text left as written may still have known pieces of strings
+      // known in part to read: `notePieces`.)
+      if (r.text === raw && !r.layers.length && !r.stopped && !r.resolved.some(x => x && x.piece)) return;
       out.push({
         type: 'script-eval', lang: 'vbs', technique: 'VBScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,

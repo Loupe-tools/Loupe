@@ -696,6 +696,73 @@ const ScriptEval = (() => {
     return (m ? m[1] : v).toLowerCase();
   }
 
+  // What a text an evaluator handed on shows where what is not known
+  // begins: a command line from the known start of a string known in
+  // part runs on into it (jscript-obfuscation.js, `notePieces`). The
+  // evaluators never read it: they are told where it stands (`marks`,
+  // positions in a text), and it is written only into the text a finding
+  // shows. A script that writes these characters itself writes text.
+  const MARK = '\u27E8unresolved\u27E9';
+
+  // Is `value`, an indicator read out of `text`, cut by what is not known:
+  // does each place it is written in `text` run on into one of `marks`
+  // (positions in `text` where Loupe put what is not known), with no
+  // white space or quote between (`iwr http://dl.exa` + unknown)? Such a
+  // value is not an indicator. Without marks nothing is cut: a bracket
+  // the script wrote is text. (Nothing follows a mark in a text handed
+  // on, so only what runs into one is asked about.)
+  // (The text in lower case is kept for the next call: a text with many
+  // indicators is asked about each.)
+  // A URL whose host is closed in what is known (a `/`, `?` or `#` after
+  // it) is that URL as far as it is known: what is not known can change
+  // its path or its query, not where it points
+  // (`iwr http://dl.example.invalid/a.php?id=` + unknown). It is kept; one
+  // that runs into what is not known inside its host is not.
+  const HOST_CLOSED = /^[a-z][a-z0-9+.-]{0,31}:\/\/[^/?#\s]{1,255}[/?#]/i;
+  let cutText = null, cutLow = null;
+  function cutAtPlaceholder(text, value, marks) {
+    if (!value || !marks || !marks.length) return false;
+    if (HOST_CLOSED.test(value)) return false;
+    if (text !== cutText) { cutText = text; cutLow = text.toLowerCase(); }
+    const t = cutLow, v = value.toLowerCase();
+    let i = t.indexOf(v), found = false, n = 0;
+    while (i >= 0 && n++ < 4096) {
+      // (Where a letter or a digit follows, it is part of a longer one:
+      // `http://dl.exa` in `http://dl.example.invalid`.)
+      if (!/[a-z0-9]/.test(t[i + v.length] || '')) {
+        found = true;
+        if (!runsIntoMark(t, i + v.length, marks)) return false;
+      }
+      i = t.indexOf(v, i + 1);
+    }
+    return found;
+  }
+  // Does the word at `at` in `t` run on into a mark (64 characters at
+  // most, none of them white space or a quote)?
+  function runsIntoMark(t, at, marks) {
+    for (const m of marks) {
+      if (m < at || m - at > 64) continue;
+      if (!/[\s"'`<>]/.test(t.slice(at, m))) return true;
+    }
+    return false;
+  }
+  // `text` with the word that runs into each of `marks` taken out (and
+  // the mark itself, when written): its words are what is known of it,
+  // read for what they say. A word cut short by what is not known is
+  // not one (`iex` of `iex…plore`).
+  function knownWords(text, marks) {
+    if (!marks || !marks.length) return text;
+    let out = '', from = 0;
+    for (const m of marks.slice().sort((a, b) => a - b)) {
+      if (m < from || m > text.length) continue;
+      let j = m;
+      while (j > from && j > m - 64 && !/[\s"'`<>]/.test(text[j - 1])) j--;
+      out += text.slice(from, j);
+      from = text.startsWith(MARK, m) ? m + MARK.length : m;
+    }
+    return out + text.slice(from);
+  }
+
   // Mostly printable text (tab, line breaks and anything from space up,
   // bar DEL and the C1 controls).
   function isText(s) {
@@ -978,7 +1045,7 @@ const ScriptEval = (() => {
   const LAYER_TEXT = 2 * 1024 * 1024;
 
   return {
-    BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, regexTree, regexWays, gramFilter, keywordsIn, iocCore, isText, telling, now, LARGE, VISIT_STEPS,
+    BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, regexTree, regexWays, gramFilter, keywordsIn, iocCore, MARK, cutAtPlaceholder, knownWords, isText, telling, now, LARGE, VISIT_STEPS,
     codeSize, hides, sinks, pageSinks, SHAPES,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
@@ -1111,44 +1178,73 @@ Object.assign(EncodedContentDetector.prototype, {
     for (const r of (cand.resolved || [])) {
       const v = typeof r === 'string' ? r : (r && typeof r.v === 'string' ? r.v : '');
       if (!v || budget <= 0) continue;
-      const lits = (typeof r === 'string') ? null : r.lits;
+      const lits = (typeof r === 'string') ? null : r.lits || null;
+      // (A value that runs on into what is not known, `marks` where it
+      // does: what is known of it is read, nothing cut by it.)
+      const marks = (typeof r === 'string') ? null : r.marks || null;
       let litLen = 0;
       if (lits) for (const l of lits) litLen += l.length;
       work -= v.length * 2 + litLen;
       if (work < 0) break;
       // The same string resolved again from the same literals (a decoder
       // called in a loop) is read once.
-      if (v.length + litLen <= 4096) { const key = lits ? 'l' + v + '\u0000' + lits.join('\u0001') : 's' + v; if (seen.has(key)) continue; seen.add(key); }
+      if (v.length + litLen <= 4096) { const key = (marks ? 'm' + marks.join(',') + '\u0000' : '') + (lits ? 'l' + v + '\u0000' + lits.join('\u0001') : 's' + v); if (seen.has(key)) continue; seen.add(key); }
       // Built binary data (a cabinet, an icon) holds any three letters
       // by chance: only text is read for words and indicators.
       if (!ScriptEval.isText(v)) continue;
       const low = v.toLowerCase();
       if (inSrc(low)) continue;
       const hay = !lits ? src : lits.join('\n').toLowerCase();
-      const kwHere = (typeof r === 'string') ? srcKw : ScriptEval.keywordsIn(hay);
+      const kwHere = !lits ? srcKw : ScriptEval.keywordsIn(hay);
       let novel = false;
-      for (const k of ScriptEval.keywordsIn(low)) if (!kwHere.has(k)) { keywords.add(k); novel = true; }
-      const chunk = v.length > budget ? v.slice(0, budget) : v;
+      const said = marks ? ScriptEval.knownWords(v, marks) : v;
+      for (const k of ScriptEval.keywordsIn(marks ? said.toLowerCase() : low)) if (!kwHere.has(k)) { keywords.add(k); novel = true; }
+      let chunk = v.length > budget ? v.slice(0, budget) : v;
       budget -= chunk.length;
+      // A string that is all Base64 (a short one is below the finders'
+      // floor: a URL in a string table the script decodes with a call the
+      // model does not have) is read for what it decodes to, when that is
+      // text.
+      // (Not one cut short by what is not known: what it decodes to is not
+      // known.)
+      const b64 = marks ? null : this._scriptEvalBase64Text(chunk);
+      if (b64) {
+        work -= chunk.length * 2;
+        chunk = b64;
+        for (const k of ScriptEval.keywordsIn(b64.toLowerCase())) if (!kwHere.has(k)) { keywords.add(k); novel = true; }
+      }
       // Every indicator the extractor reads (a URL, an address, a path, an
       // e-mail) has one of these characters: a string without any is not
       // read for them.
-      if (!/[.:/\\@]/.test(chunk)) { if (novel || lits) { if (textLen + v.length <= ScriptEval.NOVEL_TEXT) { texts.push(v); textLen += v.length + 1; } } continue; }
+      if (!/[.:/\\@]/.test(chunk)) { const t = b64 || said; if (novel || lits) { if (textLen + t.length <= ScriptEval.NOVEL_TEXT) { texts.push(t); textLen += t.length + 1; } } continue; }
       work -= chunk.length * 8 + 4096;
       for (const i of (this._extractIOCsFromDecoded(new TextEncoder().encode(chunk)) || [])) {
-        if (!i || !i.url || hasUnresolvedSentinel(i.url)) continue;
+        if (!i || !i.url || hasUnresolvedSentinel(i.url) || ScriptEval.cutAtPlaceholder(chunk, i.url, marks)) continue;
         // A path glued from a folder variable and a name is what scripts
         // do; a path only counts when literals and functions alone hid it.
-        if (typeof r === 'string' && i.type !== IOC.URL && i.type !== IOC.IP && i.type !== IOC.UNC_PATH && i.type !== IOC.EMAIL) continue;
+        if (!lits && i.type !== IOC.URL && i.type !== IOC.IP && i.type !== IOC.UNC_PATH && i.type !== IOC.EMAIL) continue;
         if (work < 0) break;
         const core = ScriptEval.iocCore(i.url);
         if ((lits ? hay.includes(core) : inSrc(core)) || inSrc(i.url.toLowerCase())) continue;
         novel = true;
         if (!seenIoc.has(i.type + '\u0000' + i.url)) { seenIoc.add(i.type + '\u0000' + i.url); iocs.push(i); }
       }
-      if ((novel || typeof r !== 'string') && textLen + v.length <= ScriptEval.NOVEL_TEXT) { texts.push(v); textLen += v.length + 1; }
+      // (What a Base64 string decodes to is what the other decoders read:
+      // Base64 strings side by side would read as one wrapped block.)
+      const t = b64 || said;
+      if ((novel || lits) && textLen + t.length <= ScriptEval.NOVEL_TEXT) { texts.push(t); textLen += t.length + 1; }
     }
     return { keywords: Array.from(keywords), iocs, text: texts.join('\n') };
+  },
+
+  // `s` read as Base64 (either alphabet), 16 to 4096 characters, when it
+  // decodes to printable text; else null.
+  _scriptEvalBase64Text(s) {
+    if (s.length < 16 || s.length > 4096 || !/^[A-Za-z0-9+/\-_]+={0,2}$/.test(s) || s.length % 4 === 1 || !/[0-9+/\-_=]/.test(s)) return null;
+    const b = typeof this._decodeBase64 === 'function' ? this._decodeBase64(s) : null;
+    if (!b || b.length < 8) return null;
+    for (const x of b) if (x < 0x20 ? x !== 0x09 && x !== 0x0a && x !== 0x0d : x > 0x7e) return null;
+    return String.fromCharCode.apply(null, b);
   },
 
   // The command lines a VBScript / JScript candidate built that start
@@ -1159,10 +1255,19 @@ Object.assign(EncodedContentDetector.prototype, {
     const out = [];
     let seen = 0;
     for (const r of (cand.resolved || [])) {
-      const v = typeof r === 'string' ? r : (r && typeof r.v === 'string' ? r.v : '');
+      // (A known piece of a string known in part is not a command line:
+      // what is not known may be anything, its closing quote too. The
+      // piece that starts the string begins one: the string up to its
+      // first unknown (`line`, `notePieces`), which the command line runs
+      // on into. The evaluators are told so (`cut`) and see nothing of
+      // it: a value that runs into it is not known, and nothing after it
+      // is read.)
+      if (r && r.piece && typeof r.line !== 'string') continue;
+      const cut = !!(r && r.piece);
+      const v = typeof r === 'string' ? r : (r && r.piece ? r.line : r && typeof r.v === 'string' ? r.v : '');
       if (!v || v.length > 65536 || ++seen > 4096) continue;
       if (!/\b(?:powershell|pwsh|cmd)(?:\.exe)?\b/i.test(v)) continue;
-      for (const c of this._findEmbeddedCommandLines(v)) {
+      for (const c of this._findEmbeddedCommandLines(v, cut)) {
         c.offset = cand.offset;
         c.length = cand.length;
         const prev = this._scriptEvalNested;
@@ -1228,10 +1333,30 @@ Object.assign(EncodedContentDetector.prototype, {
       const t = clip(l.text || l.code || '', Math.max(256, Math.min(max, eb.layerRoom)));
       eb.layerRoom -= t.length;
       const b = bytesOf(t);
-      const iocs = (this._extractIOCsFromDecoded(b) || []).filter(i => i && i.url && !hasUnresolvedSentinel(i.url));
+      // (`marks`: where a layer that runs on into what is not known shows
+      // it, `MARK`.)
+      const marks = l.marks || null;
+      const iocs = (this._extractIOCsFromDecoded(b) || []).filter(i => i && i.url && !hasUnresolvedSentinel(i.url) && !ScriptEval.cutAtPlaceholder(t, i.url, marks));
+      // The known pieces of strings its text leaves as written (code from
+      // outside the layer): what they say is the layer's, as in a text
+      // that could be written. Each is read on its own, as a literal in
+      // that text would be: nothing is read across what is not known.
+      let said = marks ? ScriptEval.knownWords(t, marks) : t;
+      if (l.known && l.known.length) {
+        said = said + '\n' + l.known.join('\n');
+        const have = new Set(iocs.map(i => i.type + '\u0000' + i.url));
+        for (const k of l.known) {
+          if (!/[.:/\\@]/.test(k)) continue;
+          for (const i of (this._extractIOCsFromDecoded(bytesOf(k)) || [])) {
+            if (!i || !i.url || hasUnresolvedSentinel(i.url) || have.has(i.type + '\u0000' + i.url)) continue;
+            have.add(i.type + '\u0000' + i.url);
+            iocs.push(i);
+          }
+        }
+      }
       const kids = depth < 12 ? (l.layers || []).map(c => layerFinding(c, depth + 1, LL)).filter(Boolean) : [];
       // A layer is rated by what it says: nothing telling, `info`.
-      let severity = (iocs.length || ScriptEval.telling(ScriptEval.keywordsIn(t))) ? this._scriptEvalSeverity(t, iocs, true) : 'info';
+      let severity = (iocs.length || ScriptEval.telling(ScriptEval.keywordsIn(said))) ? this._scriptEvalSeverity(said, iocs, true) : 'info';
       severity = EncodedContentDetector._propagateInnerFindings(severity, iocs, kids);
       return {
         type: 'encoded-content',
