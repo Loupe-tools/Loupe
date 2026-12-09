@@ -871,16 +871,16 @@ test('a stopped scan whose file is closed keeps nothing', async () => {
 
 test('a stop sets the clock of the members that declare more than the per-file cap back: what was read is not charged twice', async () => {
   // A's members declaring more than the cap are read last, each taking
-  // 150 ms of real time, the payload last of them; the clock for all of
-  // them is 800 ms. Undisturbed, the payload is read in time. Stopped in
+  // 50 ms of real time, the payload last of them; the clock for all of
+  // them is 280 ms. Undisturbed, the payload is read in time. Stopped in
   // A's turn and resumed, A's turn is read again: charged twice, the
   // payload would be "too large".
   readCost.fn = (ms) => { const t = Date.now(); while (Date.now() - t < ms) { /* a slow inflate */ } };
   const tree = () => [
-    file('A', { files: [file('note'), ...Array.from({ length: 4 }, (_, i) => file('o' + i + '.js', { over: true, slow: 150 })), file('payload.vbs', { over: true, tier: 'critical' })] }),
+    file('A', { files: [file('note'), ...Array.from({ length: 4 }, (_, i) => file('o' + i + '.js', { over: true, slow: 50 })), file('payload.vbs', { over: true, tier: 'critical' })] }),
     file('X'),
   ];
-  const limits = { overCapMs: 800 };
+  const limits = { overCapMs: 280 };
   try {
     uid = 0;
     const whole = harness();
