@@ -17,6 +17,12 @@
 //     files waited, is the node the same file gets when it is opened: an
 //     e-mail with more rated links than a verdict names is not said to
 //     have lost detail.
+//   • A file left (a drill-down, a hidden workspace view) at any point of
+//     its scan and come back to ends with the result of an undisturbed
+//     scan, node for node, whether its stopped scan kept the copies that
+//     waited or let them go and started again
+//     (tests/helpers/scan-stops-thread.js runs the page's scan in the
+//     build's analysis thread).
 // ════════════════════════════════════════════════════════════════════════════
 
 const test = require('node:test');
@@ -135,3 +141,70 @@ test('an e-mail of 1,200 links inside a ZIP: its node is the one it gets opened 
   assert.equal(m.indicators.length, alone.indicators.length);
 });
 
+
+test('a file left at any point of its scan and come back to ends as undisturbed: copies kept, or let go and scanned again', { timeout: 900000 }, async () => {
+  const wt = require('node:worker_threads');
+  const { port1, port2 } = new wt.MessageChannel();
+  const w = new wt.Worker(path.join(REPO, 'tests', 'helpers', 'scan-stops-thread.js'), {
+    workerData: { loupe: 'analysis', bundle: BUNDLE, port: port2 }, transferList: [port2],
+  });
+  try {
+    await new Promise((res, rej) => { w.on('message', m => { if (m && m.ready) res(); }); w.once('error', rej); });
+    // One file through the build's own protocol makes the App.
+    await new Promise((res) => {
+      w.on('message', m => { if (m && m.id === 1) res(); });
+      w.postMessage({ id: 1, name: 'n.txt', bytes: new TextEncoder().encode('notes\n').buffer });
+    });
+    let n = 0;
+    const waits = new Map();
+    port1.on('message', m => { const r = waits.get(m.id); waits.delete(m.id); r(m); });
+    const ask = (req) => new Promise(r => { req.id = ++n; waits.set(req.id, r); port1.postMessage(req); });
+    const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+    const vbs = fs.readFileSync(path.join(REPO, 'examples', 'windows-scripts', 'example.vbs'));
+    // A ZIP holding a ZIP that holds a ZIP with the script, a ZIP with a
+    // member declaring more than the per-file cap, and a cabinet (its
+    // reader keeps a folder's decoder between members).
+    const B = Z.zip([['b1.vbs', vbs], ['b2.txt', 'notes b\n']]);
+    const A = Z.zip([['a1.txt', 'notes a\n'], ['B.zip', B]]);
+    const Cz = Z.forge([{ name: 'c1.txt', data: Buffer.from('notes c\n') },
+      { name: 'c2.bin', data: Buffer.from('meeting notes c2\n'), store: true, lusize: 40 << 20, cusize: 40 << 20 }]);
+    const d1 = Buffer.from('notes d\n');
+    const D = C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(Buffer.concat([d1, vbs]), 32768) }],
+      files: [{ name: 'd1.txt', size: d1.length, uoff: 0, folder: 0 }, { name: 'd2.vbs', size: vbs.length, uoff: d1.length, folder: 0 }] });
+    const root = ab(Z.zip([['A.zip', A], ['C.zip', Cz], ['D.cab', D], ['e.txt', 'notes e\n']]));
+    const other = ab(Z.zip([['x.zip', Z.zip([['x1.txt', 'x\n']])], ['y.txt', 'y\n']]));
+    const ref = await ask({ name: 'root.zip', bytes: root, other });
+    assert.ok(ref.ok, ref.error);
+    assert.equal(ref.state, 'done');
+    assert.equal(JSON.parse(ref.root).severity, 'critical');
+    assert.ok(ref.gates > 10 && ref.analyses > 8, ref.gates + ' gates, ' + ref.analyses + ' analyses');
+    let again = 0;
+    let letGo = 0;
+    for (const room of [Infinity, 0]) {
+      // Back at once (the stopped run still finishing its file), or a
+      // workspace view hidden and shown again once the other file's scan
+      // is over.
+      for (const how of ['back-at-once', 'workspace']) {
+        for (const [kind, count] of [['gate', ref.gates], ['analysis', ref.analyses]]) {
+          for (let k = 1; k <= count; k++) {
+            const at = `${kind} ${k}, ${how}, room ${room}`;
+            const r = await ask({ name: 'root.zip', bytes: root, other, plan: { kind, k, how, room } });
+            assert.ok(r.ok, at + ': ' + r.error);
+            assert.ok(r.left, at);
+            assert.equal(r.state, 'done', at);
+            assert.ok(r.keptOk, at + ': the stopped scans kept more than the room');
+            assert.equal(r.root, ref.root, at);
+            assert.deepEqual(r.spent, ref.spent, at);
+            if (room === Infinity) assert.equal(r.again, 0, at);
+            if (room === 0 && r.waiting > 0) { assert.ok(r.letGo, at); letGo++; }
+            again += r.again;
+          }
+        }
+      }
+    }
+    // Some stops had copies waiting, and those scans started again.
+    assert.ok(letGo >= 4 && again >= letGo, letGo + ' let go, ' + again + ' started again');
+  } finally {
+    await w.terminate();
+  }
+});
