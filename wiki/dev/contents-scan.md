@@ -25,7 +25,7 @@ flowchart TD
 
 ## The order
 
-The scan reads level by level, a container's own files before the files inside them, and each file once. What waits meanwhile, and in what order members are read: [The contents scan's order](contents-scan-order.md).
+The scan reads level by level, a container's own files before the files inside them, and each file once. A nested container's files are read in its turn and wait as bytes: [The contents scan's order](contents-scan-order.md).
 
 ## A member entry
 
@@ -44,7 +44,6 @@ findings._innerFiles = [InnerFiles.entry(path, size, read), …];   // src/inner
 | `skip` | A reason not to analyse it; `InnerFiles.skipped` sets it |
 | `owner` | Optional: the object that reads the member out of the container |
 | `rank`, `overCap` | Set by `rankCode` and `fromZip`: where the scan reads it among its container's members |
-| `held` | Bytes the listing keeps for it: its data held decoded (`InnerFiles.bytes`), or its share of its reader's (`InnerFiles.share`) |
 | `source`, `carried`, `ownData`, `scriptKind` | Set by a program's listing: [Program readers](program-readers.md) |
 
 `InnerFiles.entry` takes `path`, `size` and `read`. Set an optional field on the entry it returns.
@@ -69,9 +68,8 @@ Helpers:
 9. **A reader that keeps state between members sets `owner`** on its entries. While the scan analyses a member, the entry is on `InnerFiles.active`; `InnerFiles.holding(owner, n)` then tells the reader to keep the state its next member needs.
 10. **Code first.** Browser extensions, MSIX / APPX and npm packages list their files in `InnerFiles.codeFirst` order. ZIP, JAR, TAR and ISO listers keep their own order and mark each entry with `InnerFiles.rankCode` ([The order](contents-scan-order.md)).
 11. **A declared size skips nothing.** The scan skips a member whose `size` is over `INNER_MAX_FILE_BYTES` before reading it, so give a size only when it is real. A ZIP member is read by `InnerFiles.readZipEntry`, which stops once what comes out passes the cap.
-12. **A reader writes on its container's `findings` only rows**: `analysisIncomplete`, `pushIOC`, `escalateRisk`. A container that waits keeps those (`InnerScan.sink`); its other findings are gone by then.
-13. **A listing that keeps bytes or parsed records says so in `held`**, or a waiting container's listing is weighed short.
-14. **A view that learns its members later calls `App._innerScanReplace(findings, entries)`**: a ZIP opened with a typed password. The scan drops that container's earlier results and starts on the new list. It does nothing unless `findings` is the shown file's.
+12. **A nested container's members are read in its turn**, one after the other, right after its own analysis. A row a read writes on its `findings` (`analysisIncomplete`, `pushIOC`, `escalateRisk`) is in its verdict and node; nothing reads the listing after that turn.
+13. **A view that learns its members later calls `App._innerScanReplace(findings, entries)`**: a ZIP opened with a typed password. The scan drops that container's earlier results and starts on the new list. It does nothing unless `findings` is the shown file's.
 
 `why` is a key of `InnerFiles.WHY`. A container gives one of these; the scan sets the others itself:
 

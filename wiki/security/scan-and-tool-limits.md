@@ -27,10 +27,10 @@ These bound one contents scan, containers inside containers included.
 - The files a Timeline shows are scanned the same way. One over the per-file limit is not read.
 - A ZIP entry is inflated only as far as the per-file limit, so a header that understates its size gains nothing.
 - A size a ZIP header declares is never taken as the entry's: an entry that declares more than the limit is still read.
-- Such an entry is tried after every entry that declares less, within `INNER_OVER_CAP_MS`. What a read of one that is too large unpacked counts against no budget the other entries draw on.
+- Such an entry is tried after every other entry of its container, within `INNER_OVER_CAP_MS`. What a read of one that is too large unpacked counts against no budget the other entries draw on.
 - Once `INNER_OVER_CAP_MS` is spent, the rest of them are too large to analyse here.
 - A file with the same bytes as a file it is inside is not analysed again, so an archive that holds itself ends at its first copy.
-- A container waiting for its files keeps their list while it holds under 8 MiB and all the lists kept under 64 MiB. Past that the largest is dropped and read again from the container's bytes when its turn comes.
+- A container's files are read in its turn and wait as copies within the scan's 192 MiB. The container's own parsed state is let go before the next file is analysed.
 - The program an installer installs (an MSI's embedded cabinet, a PKG's `Payload`) is listed, and not analysed here.
 
 ## Report
