@@ -346,3 +346,13 @@ test('a call that reaches outside may throw: the catch that holds the download r
   assert.equal(r.effects.find(e => e.kind === 'net').when, 'may');
   assert.equal(said.length, 1);
 });
+
+test('a decoder keyed on a registry value says it needs that value', async () => {
+  const src = "var k = new ActiveXObject('WScript.Shell').RegRead('HKLM\\\\SOFTWARE\\\\Microsoft\\\\Windows NT\\\\CurrentVersion\\\\SystemRoot'); var c = ''; var d = 'MARKER'; for (var i = 0; i < d.length; i++) c += String.fromCharCode(d.charCodeAt(i) ^ k.charCodeAt(i % k.length)); eval(c);";
+  const { r } = run(src);
+  const n = r.needs.find(x => x.kind === 'registry');
+  assert.equal(n.ask, 'registry HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRoot');
+  assert.ok(n.usedBy.some(u => u.sink === 'eval' && u.how === 'decoded'));
+  const all = await scan(src);
+  assert.ok(all.some(x => x && x.encoding === 'script-behaviour'));
+});

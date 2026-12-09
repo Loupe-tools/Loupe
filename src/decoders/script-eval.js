@@ -1831,10 +1831,13 @@ Object.assign(EncodedContentDetector.prototype, {
   // A run's behaviour, kept on the file's budget for the root scan to
   // hand on (`_scriptEvalBehaviourStubs`), when it says something: a call
   // on the script's way or in a branch (not only in functions nothing
-  // calls, a library's), or a statement. At most 8 a file.
+  // calls, a library's), a value from outside that reached something
+  // there (a registry value the decoder is keyed on), or a statement. At
+  // most 8 a file.
   _scriptEvalKeepBehaviour(cand, said) {
     const effects = cand.effects || [];
-    if (!said.length && !effects.some(e => e.when !== 'uncalled')) return;
+    const used = (cand.needs || []).some(n => (n.usedBy || []).some(u => !u.uncalled));
+    if (!said.length && !used && !effects.some(e => e.when !== 'uncalled')) return;
     const eb = this._scriptEvalBudget();
     const list = eb.behaviours || (eb.behaviours = []);
     if (list.length < 8) list.push(this._scriptEvalBehaviour(cand, said));
