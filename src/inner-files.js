@@ -22,8 +22,8 @@
 // that is not the last part of `path` (two attachments with one name),
 // `skip`, a reason not to analyse it (`InnerFiles.skipped`), `overCap`, set
 // when its header declares more than the per-file cap (the scan then tries
-// it after the other members of its level, under a clock of its own, and
-// passes `read` that clock, `fromZip`), `rank`, the order the scan reads it
+// it after the other members of its container, under a clock of its own,
+// and passes `read` that clock, `fromZip`), `rank`, the order the scan reads it
 // in among its container's members (`InnerFiles.rankCode`: code first; the
 // list keeps its own order), and `owner`,
 // the reader it comes out of: while the contents scan analyses a member,
@@ -86,11 +86,11 @@ const InnerFiles = {
   },
 
   // The members the contents scan is analysing now, outermost first: one
-  // is entered when its bytes have come out and left when its own analysis
-  // is done. The scan goes level by level (src/app/app-inner-scan.js): the
-  // files inside a member are read at the next level, after it has left,
-  // and the next read is most often of the member after it in the same
-  // container, so the reader of a member on this list keeps its state.
+  // is entered when its bytes have come out of the opened file's listing
+  // and left when its own analysis, and the reading of its own files, is
+  // done. The scan reads a container's files in its turn, before it is
+  // left (src/app/app-inner-scan.js), so a read made meanwhile is of a
+  // file inside these, and the next is of the member after it.
   active: [],
 
   enter(entry) {
@@ -198,9 +198,7 @@ const InnerFiles = {
     const say = InnerFiles._zipSay(o.findings, o.label);
     const light = [];
     const heavy = [];
-    let parsed = 0;
     zip.forEach((path, entry) => {
-      parsed++;
       if (entry.dir) return;
       if (skip && skip(path)) return;
       const declared = InnerFiles.declared(entry);
@@ -226,8 +224,6 @@ const InnerFiles = {
       return e;
     });
     if (o.rankCode) InnerFiles.rankCode(out);
-    // The records of the members not listed are kept with the ones listed.
-    InnerFiles.share(out, Math.max(0, parsed - out.length) * InnerFiles.ZIP_RECORD_BYTES);
     if (all.length > out.length) {
       say('listed', `${all.length.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed`);
     }
@@ -348,36 +344,6 @@ const InnerFiles = {
     const x = InnerFiles._ext(e && e.path);
     return InnerFiles.CODE.test(x) ? 0 : InnerFiles.MEDIA.test(x) ? 2 : 1;
   },
-
-  // `entry.held`: bytes a listing keeps for an entry besides the entry
-  // itself, which the contents scan counts while it keeps a waiting
-  // container's listing (src/app/app-inner-scan.js, LIST_BYTES): the
-  // member's bytes when the listing holds them decoded (`bytes`), or its
-  // share of what its reader keeps for the whole listing (`share`).
-
-  // A member whose bytes its container's listing already holds decoded
-  // (an e-mail's attachment, a PDF's): `read` gives them.
-  bytes(path, data) {
-    const n = data && Number.isFinite(data.byteLength) ? data.byteLength : (data && data.length) || 0;
-    const e = InnerFiles.entry(path, n, () => data);
-    e.held = n;
-    return e;
-  },
-
-  // `n` bytes a reader keeps for a whole listing (a TAR's decompressed
-  // bytes, the parsed records of a ZIP's members it does not list), spread
-  // over the listing's entries. Returns `list`.
-  share(list, n) {
-    const a = Array.isArray(list) ? list.filter(Boolean) : [];
-    if (!a.length || !(n > 0)) return list;
-    const each = Math.ceil(n / a.length);
-    for (const e of a) e.held = (e.held > 0 ? e.held : 0) + each;
-    return list;
-  },
-
-  // What a ZIP reader (JSZip) keeps for each member it parsed: its record
-  // and its name. A listing of some of its members keeps them all.
-  ZIP_RECORD_BYTES: 1024,
 
   // The largest member the contents scan will extract.
   maxBytes() {

@@ -240,26 +240,93 @@ const Verdict = (() => {
    *             rendererExplained: boolean,
    *             incomplete: Array<{source:'incomplete', severity:string, label:string}> }}
    */
-  function compute(findings) {
+  // ── In two steps ──────────────────────────────────────────────────────
+  //
+  // `part(findings)` reads everything `compute` reads of a file's findings
+  // except the files inside it (`inner.items`), and keeps of it exactly
+  // what the verdict can still use once those files raise the tier:
+  // `finish(part, items, extra)` then gives what `compute` gives over the
+  // findings with those items, and with `extra` (incomplete entries,
+  // `{ what, why, severity }`) added to its own. `compute(f)` is
+  // `finish(part(f), f.inner.items)`, so the two are one computation.
+  // The contents scan keeps a container's part while its files wait for
+  // their turn (src/app/app-inner-scan.js), not its findings.
+  //
+  // Why the part is exact. The files inside can only raise the tier, so
+  // the final tier is at least the part's own (`tier`), and a row below
+  // it is never a driver. A driver is told apart by its source and label,
+  // and the rows added later (`inner`, and `incomplete` ones) never share
+  // a source with the file's own rows other than `incomplete`, which the
+  // part keeps whole. So the file's own drivers at a tier are its own
+  // rows sorted and told apart on their own, cut at that tier: a prefix of
+  // one sorted list. Of a prefix, at most MAX_DRIVERS are shown, so the
+  // part keeps the first MAX_DRIVERS of each list and how many it has at
+  // each severity (`driverCount` counts them all). Each list keeps its
+  // order in the merged one: the sort is stable.
+
+  // Rows sorted and told apart as drivers are: the first MAX_DRIVERS, and
+  // how many there are of each severity.
+  function _reduce(rows) {
+    const all = _dedupe(_sortDrivers(rows));
+    const n = { critical: 0, high: 0, medium: 0, low: 0 };
+    for (const r of all) n[r.severity] = (n[r.severity] || 0) + 1;
+    return { rows: all.slice(0, MAX_DRIVERS), n };
+  }
+
+  // How many of a reduced list's rows are at rank `need` or above.
+  function _countAt(red, need) {
+    let c = 0;
+    for (const s of Object.keys(RANK)) if (RANK[s] >= need) c += (red && red.n && red.n[s]) || 0;
+    return c;
+  }
+
+  function part(findings) {
     const f = findings || {};
     const rendererTier = tierName(f.risk);
-    const yara = _yaraRows(f);
-    const decoded = _decodedRows(f);
-    const inner = _innerRows(f);
-    const incomplete = _incompleteRows(f);
-    const missing = incomplete.filter(r => rank(r.severity) >= RANK.medium);
-
+    const other = _yaraRows(f).concat(_decodedRows(f));
+    const incomplete = _incompleteRows({ incomplete: f.incomplete });
     let tier = rendererTier;
-    for (const r of yara) tier = higher(tier, r.severity);
-    for (const r of decoded) tier = higher(tier, r.severity);
-    for (const r of inner) tier = higher(tier, r.severity);
-    for (const r of missing) tier = higher(tier, r.severity);
+    for (const r of other) tier = higher(tier, r.severity);
+    for (const r of incomplete) if (rank(r.severity) >= RANK.medium) tier = higher(tier, r.severity);
 
     // Did the renderer leave a row at its own tier? Independent of what
     // YARA or a decode added on top.
     const rows = rendererTier === 'low' ? [] : _rendererRows(f);
     const rendererExplained = rendererTier === 'low'
       || rows.some(r => rank(r.severity) >= rank(rendererTier));
+
+    // The renderer's rows are drivers only when the final tier is its own,
+    // which then is this part's tier too.
+    const need = rank(tier);
+    const ownTier = rendererTier !== 'low' && rank(rendererTier) === need;
+    let fallback = null;
+    if (ownTier && !rendererExplained && rows.length) {
+      const top = rows.reduce((m, r) => Math.max(m, rank(r.severity)), 0);
+      fallback = _reduce(rows.filter(r => rank(r.severity) === top));
+    }
+    return {
+      rendererTier, tier, rendererExplained,
+      renderer: ownTier ? _reduce(rows.filter(r => rank(r.severity) >= need)) : null,
+      other: _reduce(other.filter(r => rank(r.severity) >= need)),
+      fallback,
+      incomplete,
+    };
+  }
+
+  function finish(p, items, extra) {
+    const withItems = { inner: { items: Array.isArray(items) ? items : [] } };
+    const inner = _innerRows(withItems);
+    const incomplete = p.incomplete.concat(
+      Array.isArray(extra) && extra.length ? _incompleteRows({ incomplete: extra }) : [],
+      _incompleteRows(withItems),
+    );
+    const missing = incomplete.filter(r => rank(r.severity) >= RANK.medium);
+    const rendererTier = p.rendererTier;
+    const rendererExplained = p.rendererExplained;
+
+    let tier = p.tier;
+    for (const r of inner) tier = higher(tier, r.severity);
+    for (const r of missing) tier = higher(tier, r.severity);
 
     if (tier === 'low') {
       // Nothing above low, but not all of the file was read: what was not
@@ -270,19 +337,23 @@ const Verdict = (() => {
 
     const need = rank(tier);
     const atTier = (r) => rank(r.severity) >= need;
-    let drivers = yara.filter(atTier).concat(decoded.filter(atTier), inner.filter(atTier), missing.filter(atTier));
+    const other = p.other.rows.filter(atTier);
+    // Rows of the file's own past the first MAX_DRIVERS: counted, not kept.
+    let unkept = _countAt(p.other, need) - other.length;
+    let drivers = other.concat(inner.filter(atTier), missing.filter(atTier));
     let explained = drivers.length > 0;
 
     if (rank(rendererTier) === need) {
-      const own = rows.filter(atTier);
+      const own = p.renderer ? p.renderer.rows.filter(atTier) : [];
       if (own.length) {
         drivers = own.concat(drivers);
+        unkept += _countAt(p.renderer, need) - own.length;
         explained = true;
-      } else if (!explained && rows.length) {
+      } else if (!explained && p.fallback) {
         // The renderer reached this tier without a row at it. Show the
         // most severe rows it did leave.
-        const top = rows.reduce((m, r) => Math.max(m, rank(r.severity)), 0);
-        drivers = rows.filter(r => rank(r.severity) === top);
+        drivers = p.fallback.rows.slice();
+        unkept = _countAt(p.fallback, 1) - drivers.length;
       }
     }
 
@@ -291,11 +362,16 @@ const Verdict = (() => {
       tier,
       rendererTier,
       drivers: drivers.slice(0, MAX_DRIVERS),
-      driverCount: drivers.length,
+      driverCount: drivers.length + unkept,
       explained,
       rendererExplained,
       incomplete,
     };
+  }
+
+  function compute(findings) {
+    const f = findings || {};
+    return finish(part(f), f.inner && Array.isArray(f.inner.items) ? f.inner.items : [], null);
   }
 
   const _PREFIX = Object.freeze({ critical: 'CRITICAL', high: 'HIGH RISK', medium: 'MEDIUM RISK' });
@@ -358,5 +434,5 @@ const Verdict = (() => {
     return findings.verdict;
   }
 
-  return Object.freeze({ compute, tierOf, update, headline, rank, driverText, innerLabel });
+  return Object.freeze({ compute, part, finish, tierOf, update, headline, rank, driverText, innerLabel });
 })();

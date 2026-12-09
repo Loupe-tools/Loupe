@@ -749,21 +749,6 @@ const LoupeReport = (() => {
     d.indicators = ioc.list;
   }
 
-  // A native binary's scored reasons as a facts group (the verdict band's
-  // "why"). A column no row fills (a reason given with its tier has no
-  // score and no category) is left out. `has`: which columns some row
-  // fills.
-  const REASON_COLS = [['Reason', r => r.label], ['Severity', r => r.severity || null], ['Category', r => r.category || null], ['Score', r => num(r.delta)]];
-  function reasonCols(rows, has) {
-    const out = has ? has.slice() : [true, true, false, false];
-    for (const r of rows) {
-      for (let i = 2; i < REASON_COLS.length; i++) {
-        if (!out[i]) { const v = REASON_COLS[i][1](r); if (v != null && v !== 0) out[i] = true; }
-      }
-    }
-    return out;
-  }
-
   function captureOwn(input, opts) {
     const ctx = makeCtx(opts);
     const inp = input || {};
@@ -857,14 +842,15 @@ const LoupeReport = (() => {
     }
     const top = fieldsGroup(ctx, 'findings', 'Details', TOP_FACTS.map(([k, label]) => [label, f[k]]));
     if (top) facts.push(top);
-    const reasonsAt = facts.length;
+    // A native binary's scored reasons (the verdict band's "why").
+    // A column no row fills (a reason given with its tier has no score
+    // and no category) is left out.
     const reasonRows = (Array.isArray(f.riskReasons) ? f.riskReasons : []).filter(isPlain);
-    const has = reasonCols(reasonRows);
-    let rg = null;
     if (reasonRows.length) {
-      const cols = REASON_COLS.filter((c, i) => has[i]);
-      rg = columnsGroup(ctx, 'riskReasons', 'Risk reasons', cols.map(c => c[0]), reasonRows.map(r => cols.map(c => c[1](r))));
-      if (rg) facts.push(rg);
+      const cols = [['Reason', r => r.label], ['Severity', r => r.severity || null], ['Category', r => r.category || null], ['Score', r => num(r.delta)]]
+        .filter(([name, get], i) => i < 2 || reasonRows.some(r => { const v = get(r); return v != null && v !== 0; }));
+      const g = columnsGroup(ctx, 'riskReasons', 'Risk reasons', cols.map(c => c[0]), reasonRows.map(r => cols.map(c => c[1](r))));
+      if (g) facts.push(g);
     }
     // A gauge read within the verdict's range (a native binary's risk
     // score): read again for the verdict `captureFinish` computes.
@@ -888,18 +874,18 @@ const LoupeReport = (() => {
     if (f.reportFileText !== false) {
       bodyOf(ctx, d, 'text', 'File text', null, typeof inp.text === 'string' ? inp.text : '');
     }
-    return {
-      d, ctx, objects, parts, base, rowFrom: { objAt }, decodedAt, rowAt,
-      reasons: { rows: reasonRows.slice(0, ctx.L.rows), n: reasonRows.length, has, at: reasonsAt, group: rg }, gauge,
-    };
+    return { d, ctx, objects, parts, base, rowFrom: { objAt }, decodedAt, rowAt, gauge };
   }
 
-  // `x`: { findings (what the verdict is computed over: the file's
-  // findings, or what the contents scan kept of them with what came after),
-  // members (member records, `memberList`), listed (the count of files it
-  // lists, when not on `findings`), innerSkipped, extra: rows written on
-  // the file after its analysis ({ externalRefs, interestingStrings,
-  // riskReasons }), already on `findings` for the verdict }.
+  // `x`: { findings (the file's findings, or as much of them as `scanOf`
+  // and the drivers' links read: `inner`), verdict (`Verdict.compute` of
+  // the findings, when the caller has it: the contents scan finishes a
+  // container's verdict from what it kept, `Verdict.finish`), members
+  // (member records, `memberList`), listed (the count of files it lists,
+  // when not on `findings`), innerSkipped, extra: detection and indicator
+  // rows written on the file after its own part was captured
+  // ({ externalRefs, interestingStrings }: the contents scan's note of
+  // files inside it did not reach) }.
   function captureFinish(own, x) {
     const d = own.d;
     const ctx = own.ctx;
@@ -961,34 +947,10 @@ const LoupeReport = (() => {
         if (at && label && !own.rowAt.has(label)) own.rowAt.set(label, at);
       }
     }
-    // A reason written after the analysis (a reader that raised the
-    // tier): the group again, its cells counted once (those of the rows
-    // already in it were counted when it was made).
-    const addReasons = extra && !cutToRow && Array.isArray(extra.riskReasons) ? extra.riskReasons.filter(isPlain) : [];
-    if (addReasons.length) {
-      const was = own.reasons;
-      const has = reasonCols(addReasons, was.has);
-      const cols = REASON_COLS.filter((c, i) => has[i]);
-      const quiet = { L: ctx.L, cut: {} };
-      const rows = was.rows.map(r => cols.map(c => cell(quiet, c[1](r))))
-        .concat(addReasons.map(r => cols.map(c => cell(ctx, c[1](r)))));
-      const over0 = Math.max(0, was.n - ctx.L.rows);
-      const over1 = Math.max(0, was.n + addReasons.length - ctx.L.rows);
-      if (over1 > over0) d.cut.facts = (d.cut.facts || 0) + (over1 - over0);
-      const g = groupOpts({ key: 'riskReasons', title: 'Risk reasons', kind: 'table', columns: cols.map(c => clip(was.group ? quiet : ctx, c[0])), rows: rows.slice(0, ctx.L.rows) });
-      const i = was.group ? d.facts.indexOf(was.group) : -1;
-      if (i >= 0) d.facts[i] = g;
-      else d.facts.splice(Math.min(was.at, d.facts.length), 0, g);
-      was.group = g;
-      was.rows = was.rows.concat(addReasons).slice(0, ctx.L.rows);
-      was.n += addReasons.length;
-      was.has = has;
-    }
-
     // Verdict: the same call the contents scan makes for its row. A
     // driver links to the node it came from: a member, a decoded layer, an
     // embedded object or the reassembled script.
-    const v = Verdict.compute(f);
+    const v = x.verdict || Verdict.compute(f);
     const innerAt = new Map();
     for (const it of (f.inner && Array.isArray(f.inner.items) ? f.inner.items : [])) {
       if (it && placed.has(it.path)) innerAt.set(Verdict.innerLabel(it), placed.get(it.path));

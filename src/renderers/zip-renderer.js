@@ -258,9 +258,6 @@ class ZipRenderer {
       out.push(InnerFiles.entry(e.path, e.sparseRealSize != null ? e.sparseRealSize : e.size,
         () => TarParser.extractEntry(bytes, e)));
     }
-    // The members are read from the TAR's bytes (decompressed, for a
-    // .tar.gz), which the listing keeps.
-    InnerFiles.share(out, bytes ? bytes.length : 0);
     return InnerFiles.rankCode(out);
   }
 

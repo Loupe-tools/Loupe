@@ -95,7 +95,7 @@ const OfficeFlat = (() => {
   function member(path, bytes) {
     const ole = activeMime(bytes);
     const data = ole || bytes;
-    const e = InnerFiles.bytes(ole ? path + ' (unpacked)' : path, data);
+    const e = InnerFiles.entry(ole ? path + ' (unpacked)' : path, data.length, () => data);
     e.name = String(path).split('/').pop() || 'part';
     return e;
   }
