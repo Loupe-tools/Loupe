@@ -230,9 +230,9 @@ function block(d, inLoop, inFn, labels) {
 }
 // Numbers for `--math`: edges of the functions, of the conversions, of
 // ToInt32 and of the sign of zero.
-const MLITS = ['0', '-0', '1', '-1', '2', '0.5', '-0.5', '3', '549', '702', '1e-300', '5e-324', '-5e-324', '1e308', '4294967296', '4294967297', '1e10',
-  '3.141592653589793', 'NaN', 'Infinity', '-Infinity', "'3'", "''", 'null', 'undefined', 'true', '[]', '[2]', String(0.5 - Math.pow(2, -54)), String(Math.pow(2, -54) - 0.5),
-  '1e-17', '-1e-17', '2.5', '-2.5', '0.1', '1e16', 'WScript.Arguments.length'];
+const MLITS = [0, 1, -1, 2, 0.5, -0.5, 3, 549, 702, 1e-300, 5e-324, -5e-324, 1e308, Math.pow(2, 32), Math.pow(2, 32) + 1, 1e10, Math.PI, 0.5 - Math.pow(2, -54),
+  Math.pow(2, -54) - 0.5, 1e-17, -1e-17, 2.5, -2.5, 0.1, 1e16].map(String)
+  .concat(['-0', 'NaN', 'Infinity', '-Infinity', "'3'", "''", 'null', 'undefined', 'true', '[]', '[2]', 'WScript.Arguments.length']);
 function mexpr(d) {
   if (d > 3 || rnd() < 0.2) return pick(MLITS);
   const r = rnd();
