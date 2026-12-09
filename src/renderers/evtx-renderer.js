@@ -199,11 +199,14 @@ class EvtxRenderer {
   //     whatever its first bytes, and one past it that is not blank (no
   //     signature but bytes, or a record where the first would start)
   //     (`evtx-unreadable`);
-  //   • in each chunk, the record walk against the chunk's own end, its
-  //     free-space offset (0x30): bytes of records before it the walk did
-  //     not reach, with the events the chunk header's numbers count past
-  //     those read when its numbers are sound (`evtx-records`); when the
-  //     offset is not sound, the header's numbers alone;
+  //   • in each chunk, two checks that hold together (`evtx-records`):
+  //     the record walk against the chunk's own end, its free-space
+  //     offset (0x30), when that offset is sound: bytes of records before
+  //     it the walk did not reach; and the events the chunk header's
+  //     first and last record numbers (0x08, 0x10) count past those read,
+  //     whatever the offset says. A record whose size swallows the next
+  //     one ends the walk exactly at 0x30 and is caught only by the
+  //     second; a broken record with 0x30 lowered to it likewise;
   //   • the header's next record number (0x18) against the last record
   //     read, when nothing above was said (`evtx-next`);
   //   • the event cap (`evtx-cap`).
@@ -247,7 +250,7 @@ class EvtxRenderer {
     const free = dv.getUint32(chunkOff + 0x30, true);
     const freeSound = free >= 0x200 && free <= 65536;
     const unread = freeSound && chunkOff + free > recOff ? chunkOff + free - recOff : 0;
-    if (unread || (!freeSound && left)) {
+    if (unread || left) {
       st.recChunks++;
       st.recBytes += unread;
       st.recEvents += left;

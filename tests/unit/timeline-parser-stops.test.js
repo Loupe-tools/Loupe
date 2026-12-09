@@ -132,6 +132,37 @@ test('EVTX: a record walk that stops before its chunk\'s end is said, whatever t
   assert.ok(n < 126 && /evtx-records/.test(st), n + ' ' + st);
 });
 
+test('EVTX: the chunk header\'s record numbers are held against the walk even when its free-space offset is sound', async () => {
+  const ev = fs.readFileSync(path.join(EX, 'example-security.evtx'));
+  const stops = async (buf) => { const r = new EvtxRenderer(); const e = await r._parseAsync(new Uint8Array(buf)); return [e.length, json(r.stops)]; };
+  const recs = [];
+  for (let o = 4096 + 0x200; ev.readUInt32LE(o) === 0x2a2a; o += ev.readUInt32LE(o + 4)) recs.push([o, ev.readUInt32LE(o + 4)]);
+  assert.equal(recs.length, 102);
+  // Record 50's size covers record 51 too: the walk steps over 51 and still
+  // ends exactly at the free-space offset.
+  const sw = Buffer.from(ev);
+  sw.writeUInt32LE(recs[49][1] + recs[50][1], recs[49][0] + 4);
+  assert.deepEqual(await stops(sw), [125, json([{ what: 'evtx-records', n: 1, bytes: 0, chunks: 1 }])]);
+  // Twenty records swallowed by one.
+  const sw20 = Buffer.from(ev);
+  let tot = 0;
+  for (let k = 29; k < 50; k++) tot += recs[k][1];
+  sw20.writeUInt32LE(tot, recs[29][0] + 4);
+  assert.deepEqual(await stops(sw20), [106, json([{ what: 'evtx-records', n: 20, bytes: 0, chunks: 1 }])]);
+  // Record 50 broken and the free-space offset lowered to it, or to the
+  // first record: the header's numbers still count the 53 not reached.
+  for (const free of [recs[49][0] - 4096, 0x200]) {
+    const br = Buffer.from(ev);
+    br[recs[49][0]] = 0;
+    br.writeUInt32LE(free, 4096 + 0x30);
+    assert.deepEqual(await stops(br), [73, json([{ what: 'evtx-records', n: 53, bytes: 0, chunks: 1 }])], 'free ' + free);
+  }
+  // Both parses agree.
+  const s = new EvtxRenderer();
+  assert.equal(s._parse(new Uint8Array(sw)).length, 125);
+  assert.equal(json(s.stops), json([{ what: 'evtx-records', n: 1, bytes: 0, chunks: 1 }]));
+});
+
 // libpcap of `n` packets of 50 bytes (records of 66); record `bad` claims 2 GB.
 function pcap(n, bad) {
   const parts = [Buffer.alloc(24)];
