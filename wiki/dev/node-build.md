@@ -64,7 +64,8 @@ The bounds are on [How an analysis is bounded](../security/mcp-server-security.m
 - **Nothing is kept between calls.** A 66 MB table parses in under a second.
 - **The job has its own time limit**, `rowsMs` (30 s), and the thread's memory bound.
 - **`is:sus` and `is:detection` are refused.** They read the view's marks, which are not built here.
-- **`loupe_open` asks the same routing** (without unwrapping CloudTrail) and says a file has rows beside the report, never in it.
+- **`loupe_open` asks the same plan** (`rowsPlan` in `analyse.js`) and says a file has rows beside the report, never in it, exactly when `loupe_rows` would read them.
+- **Where a parser stops** (the worker's `stops`: a table read in part, chunks not walked, a record it cannot read, lines that are no record) goes back with the reply for the Cut line.
 
 ## How it is built
 

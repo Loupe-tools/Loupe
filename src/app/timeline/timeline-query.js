@@ -248,7 +248,7 @@ function _tlParseQuery(tokens, columnsResolver) {
   };
 
   // Resolve a field name to a column index, or -1 for "any column"
-  // sentinel, by `_tlResolveColumn`: the column exactly as written first;
+  // sentinel, by `_tlColumnResolver`: the column exactly as written first;
   // a name in brackets or quotes is always a column; `*` / `any` and
   // `source` (a merged Timeline's `__source`) are aliases; then any case,
   // where a name that fits two columns is refused with both.
@@ -259,7 +259,7 @@ function _tlParseQuery(tokens, columnsResolver) {
     if (!quoted && (raw === '*' || raw.toLowerCase() === 'any') && !columnsResolver) return -1;
     if (!columnsResolver) err('no columns available', tok);
     const cols = columnsResolver();
-    const r = _tlResolveColumn(cols, name, quoted);
+    const r = resolverOf(cols)(name, quoted);
     if (r.both) {
       err(`"${raw}" fits two columns, "${cols[r.both[0]]}" and "${cols[r.both[1]]}": write the one meant as it is written`, tok);
     }
@@ -270,11 +270,13 @@ function _tlParseQuery(tokens, columnsResolver) {
     return r.idx;
   };
   // A column of exactly this name, as written (`is:` then filters it).
-  const isColumn = (name) => {
-    if (!columnsResolver) return false;
-    const cols = columnsResolver();
-    for (let i = 0; i < cols.length; i++) if (String(cols[i]) === name) return true;
-    return false;
+  const isColumn = (name) => !!columnsResolver && resolverOf(columnsResolver()).exact(name);
+  // The columns indexed once a parse (`_tlColumnResolver`).
+  let resolverCols = null;
+  let resolver = null;
+  const resolverOf = (cols) => {
+    if (cols !== resolverCols || !resolver) { resolverCols = cols; resolver = _tlColumnResolver(cols); }
+    return resolver;
   };
 
   // Parse a "value" — a single token that yields a scalar comparison value.
@@ -647,11 +649,12 @@ function _tlCompileAst(ast, view) {
 }
 
 
-// A column by name: `{ idx }` (-1: any column), `{ both: [i, j] }` when
-// the name fits two columns that differ in case, or `{ none: true }`. The
-// one way a name is resolved: a query's field (`_tlParseQuery`) and the
-// names loupe_rows takes for columns, count_by and sort (src/node/
-// analyse.js, with `column` true). In order:
+// Columns by name: `_tlColumnResolver(cols)` gives `resolve(name, column)`,
+// which answers `{ idx }` (-1: any column), `{ both: [i, j] }` when the name
+// fits two columns that differ in case, or `{ none: true }`. The one way a
+// name is resolved: a query's field (`_tlParseQuery`) and the names
+// loupe_rows takes for columns, count_by and sort (src/node/analyse.js,
+// with `column` true). In order:
 //   1. the column whose name is exactly `name` (or `name` trimmed): the
 //      first of equal names;
 //   2. unless `column` (a name in brackets or quotes, or one that can only
@@ -659,28 +662,39 @@ function _tlCompileAst(ast, view) {
 //      (a merged Timeline's `__source`);
 //   3. the column whose name matches in any case, trimmed; when two
 //      columns that differ in case both match, neither: `both`.
-function _tlResolveColumn(cols, name, column) {
-  const raw = String(name == null ? '' : name);
-  const t = raw.trim();
-  for (let i = 0; i < cols.length; i++) if (String(cols[i]) === raw) return { idx: i };
-  for (let i = 0; i < cols.length; i++) if (String(cols[i]) === t) return { idx: i };
-  const lc = t.toLowerCase();
-  if (!column) {
-    if (t === '*' || lc === 'any') return { idx: -1 };
-    if (lc === 'source') {
-      for (let i = 0; i < cols.length; i++) {
-        if (String(cols[i] || '').toLowerCase() === '__source') return { idx: i };
-      }
-    }
-  }
-  let hit = -1;
+// The columns are indexed once (by name, and by name trimmed in lower
+// case), so each name costs a lookup, not a pass over the columns (a query
+// of many fields, or a thousand names, over a table of twenty thousand
+// columns). `resolve.exact(name)`: is a column called exactly that?
+function _tlColumnResolver(cols) {
+  const exact = new Map();
+  const lower = new Map();
+  let sourceIdx = -1;
   for (let i = 0; i < cols.length; i++) {
     const c = String(cols[i] == null ? '' : cols[i]);
-    if (c.trim().toLowerCase() !== lc) continue;
-    if (hit < 0) hit = i;
-    else if (String(cols[hit]) !== c) return { both: [hit, i] };
+    if (!exact.has(c)) exact.set(c, i);
+    const lc = c.trim().toLowerCase();
+    const e = lower.get(lc);
+    if (!e) lower.set(lc, { idx: i, name: c, both: null });
+    else if (!e.both && e.name !== c) e.both = [e.idx, i];
+    if (sourceIdx < 0 && c.toLowerCase() === '__source') sourceIdx = i;
   }
-  return hit >= 0 ? { idx: hit } : { none: true };
+  const resolve = (name, column) => {
+    const raw = String(name == null ? '' : name);
+    const t = raw.trim();
+    if (exact.has(raw)) return { idx: exact.get(raw) };
+    if (exact.has(t)) return { idx: exact.get(t) };
+    const lc = t.toLowerCase();
+    if (!column) {
+      if (t === '*' || lc === 'any') return { idx: -1 };
+      if (lc === 'source' && sourceIdx >= 0) return { idx: sourceIdx };
+    }
+    const e = lower.get(lc);
+    if (!e) return { none: true };
+    return e.both ? { both: e.both.slice() } : { idx: e.idx };
+  };
+  resolve.exact = (n) => exact.has(String(n));
+  return resolve;
 }
 
 // A value a query compares with a time, in ms: a number is epoch

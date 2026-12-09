@@ -297,3 +297,25 @@ test('a timeout names a regular expression only when the query has one; a time c
   const t = await ok({ path: write('notime.jsonl', '{"user":"a","act":"x"}\n{"user":"b","act":"y"}\n') });
   assert.match(t, /The time column `user` holds no cell that reads as a time\./);
 });
+
+test('hostile: names over a wide table cost a lookup each; the CloudTrail reckoning reads nesting and strings in one pass', { timeout: 120000 }, async () => {
+  // 20,000 columns, a thousand names in columns and a query of 100 fields or so.
+  const cols = Array.from({ length: 20000 }, (_, i) => 'Col' + i);
+  const p = write('wide20k.csv', cols.join(',') + '\n' + cols.map((_, i) => i).join(',') + '\n');
+  const names = Array.from({ length: 1000 }, (_, i) => 'col' + (i * 19));
+  const query = Array.from({ length: 150 }, (_, i) => 'COL' + (i * 61) + ':' + (i * 61)).join(' OR ').slice(0, 2000).replace(/ OR [^ ]*$/, '');
+  let t0 = Date.now();
+  const t = await ok({ path: p, columns: names, max_chars: 4000 });
+  assert.match(t, /\| # \| `Col0` \| `Col19` \|/);
+  const q = await ok({ path: p, query, limit: 1, max_chars: 4000 });
+  assert.match(q, /1 of 1 row matches/);
+  assert.ok(Date.now() - t0 < 10000, (Date.now() - t0) + ' ms');
+  // Wrapped CloudTrail: brackets inside strings are not structure, deep
+  // nesting is reckoned in one pass, and the server answers the next call.
+  const deep = '{"Records":[{"eventTime":"2024-01-01T00:00:00Z","eventName":"[[[{{{\\"[[[","a":' + '['.repeat(200000) + ']'.repeat(200000) + '}]}';
+  t0 = Date.now();
+  const r = await call({ path: write('deep.json', deep) });
+  assert.ok(Date.now() - t0 < 20000, (Date.now() - t0) + ' ms');
+  assert.ok(r.text.length > 0);
+  assert.match(await ok({ path: write('after.csv', 'a,b\n1,2\n') }), /1 row, 2 columns/);
+});

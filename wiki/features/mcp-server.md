@@ -69,7 +69,9 @@ On Linux the server's check reads `/proc/self/fd`, hence the last `--allow-fs-re
 - **`loupe_search`** looks in text bodies, names, indicators and facts, and in Loupe's own detection text when asked. A regular expression with `^` or `$` is matched within each line, and the answer says so; one without them can cross lines.
 - **What a search could not cover** is named: bodies the report cut or did not keep, files whose text it does not hold, rows the report left out.
 - **`loupe_rows`** takes the Timeline's [query language](timeline.md#query-language): `[Event ID]=4624 AND User:alice`, `CommandLine~/powershell/i`. Rows are numbered from 0 in file order.
-- **It reads the file again on each call** and keeps nothing between calls. `loupe_open` says when a file has rows.
+- **It reads the file again on each call** and keeps nothing between calls. `loupe_open` says a file has rows exactly when `loupe_rows` reads them.
+- **Its Cut line says what the file holds and was not read:** rows past the Timeline's limit, a history table past 50,000 rows, event-log chunks not walked, a packet record that ends the walk, lines that are no record, records too wide to spread into columns.
+- **`count_by` lists every frequent value** with its exact count; past 50,000 different values the answer says from which count down a value may be missing.
 - **What it cannot answer it says:** a database that is not a browser history, `is:sus` and `is:detection` (they need the page's view), a log inside an archive (unpack it under a root).
 
 ## How it answers

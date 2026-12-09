@@ -71,7 +71,7 @@ On Linux `tests/unit/node-mcp-race.test.js` runs thousands of calls against a sw
 - **A PDF page is not drawn**, because this build cannot draw one. So the images on it are never decoded.
 - **A search** runs in the analysis thread under a time limit of its own. So does `loupe_rows`, its parse and its query together: a regular expression that runs away is stopped with the thread.
 - **What a model asks of `loupe_rows` is bounded before it is built:** rows and cells sent back by `max_chars`, a count by the values it keeps, a sort by the length of its keys.
-- **A CloudTrail file in its wrapped form** is parsed whole before its rows: its cost is reckoned from its bytes first, and a file past half of `--memory-mb` is refused.
+- **A CloudTrail file in its wrapped form** is parsed whole before its rows: its cost is reckoned from its bytes first, and a file past 85% of `--memory-mb` is refused.
 - **One request cannot stop the server.** A batch of requests is run within a count and a size of its answers, and a request that fails gets an error while the others go on.
 
 The defaults are on [the server's limits](scan-and-tool-limits.md#mcp-server).
@@ -108,3 +108,4 @@ What the server does is limit what following such an instruction can do through 
 | `tests/unit/node-mcp-contract.test.js` | Records every module a full session loads and every socket it opens |
 | `tests/unit/node-mcp-tools.test.js` | Checks the root scoping (`..`, links that lead out, FIFOs, folders and what their listing names, oversized files, NUL) and runs hostile files, with names and contents built to break out, through every tool |
 | `tests/unit/node-mcp-rows.test.js` | Runs `loupe_rows` on every Timeline fixture, a 66 MB table, a regular expression that runs away, a count over unique values and a wrapped CloudTrail file too large to parse |
+| `tests/unit/node-mcp-rows-cut.test.js` | Checks that each place a parser stops is on the Cut line, and the counts, names, time comparisons and has-rows answers a hostile review found wrong |

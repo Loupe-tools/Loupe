@@ -70,7 +70,7 @@ How each log format is recognised, and the columns it gets: [Timeline log format
 | `User:admin` | The column contains the text |
 | `User=alice`, `User!=alice` | The column is, or is not, exactly that |
 | `Cmd~"powershell.*-enc"` | The column matches a regular expression |
-| `Level>=3` | A number or a time compared: `<`, `<=`, `>`, `>=` |
+| `Level>=3`, `Timestamp>"2024-01-01 10:00"` | A number or a time compared: `<`, `<=`, `>`, `>=`; on the time column, times |
 | `User IN (alice, bob)`, `Host NOT IN (dc1, dc2)` | The value is, or is not, in the list |
 | `User:admin AND (EventID=4624 OR EventID=4625)` | `AND`, `OR`, `NOT` and parentheses combine the rest |
 | `[Event ID]=4688`, `"svc backup"` | Brackets for a column name with a space, quotes for a phrase |
@@ -78,6 +78,7 @@ How each log format is recognised, and the columns it gets: [Timeline log format
 | `is:detection` | Event-log rows whose event fired a detection |
 
 - The bar colours the syntax and suggests columns and values as you type. `Tab` accepts a suggestion.
+- A column is named as written, or in any case when only one column fits. A time with no zone is read as UTC.
 - `Ctrl/⌘-↓` opens the history of your queries. `Ctrl/⌘-Z` undoes an edit, a clear or a history pick.
 - The **?** button in the bar lists the syntax.
 

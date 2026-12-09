@@ -405,14 +405,14 @@ const LoupeNodeAnalysis = (() => {
   }
 
   // A name the caller gave for columns, count_by or sort, as a column
-  // index: `_tlResolveColumn` (the query language's own resolution) with
-  // the name always a column; a name in brackets is the column inside
-  // them when no column is called with the brackets.
-  function columnOf(columns, want) {
+  // index: `resolve` is `_tlColumnResolver(columns)` (the query language's
+  // own resolution), with the name always a column; a name in brackets is
+  // the column inside them when no column is called with the brackets.
+  function columnOf(resolve, want) {
     const w = String(want);
-    let r = _tlResolveColumn(columns, w, true);
+    let r = resolve(w, true);
     const t = w.trim();
-    if (r.none && t.length > 2 && t[0] === '[' && t[t.length - 1] === ']') r = _tlResolveColumn(columns, t.slice(1, -1), true);
+    if (r.none && t.length > 2 && t[0] === '[' && t[t.length - 1] === ']') r = resolve(t.slice(1, -1), true);
     return r;
   }
 
@@ -543,8 +543,9 @@ const LoupeNodeAnalysis = (() => {
 
     // Names the caller gave, as column indices.
     const unknown = [];
+    const resolve = _tlColumnResolver(columns);
     const named = (list, what) => list.map((w) => {
-      const r = columnOf(columns, w);
+      const r = columnOf(resolve, w);
       if (r.both) {
         if (unknown.length < 20) unknown.push({ what, name: String(w).slice(0, NAME_CHARS), both: r.both.map(i => cellOf(columns[i], NAME_CHARS)) });
         return -1;
