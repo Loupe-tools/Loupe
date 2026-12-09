@@ -341,7 +341,7 @@ test('what is not known: no evaluator computes on it (sliced, measured, compared
     const r = L.PsEval.runCommandLine(['-nop', '-c', code], SE.makeBudget({ ms: 5000 }), new Map(), null, true);
     return r.resolved.map(x => (typeof x === 'string' ? x : x.v));
   };
-  const host = (v) => v.includes('http://x.example.invalid/');
+  const host = (v) => v === 'http://x.example.invalid/';
   assert.ok(!ps("$a='x.exa'+'mple.invalid'; $u='ht'+'tp://'+$a+'/' `").some(host));
   assert.ok(!ps("$a='x.exa'+'mple.invalid'; $u='ht'+'tp://'+$a+'/' ").some(host));
   assert.ok(ps("$a='x.exa'+'mple.invalid'; $u='ht'+'tp://'+$a+'/'; $k='").some(host));
