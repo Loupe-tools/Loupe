@@ -30,7 +30,7 @@ These bound one contents scan, containers inside containers included.
 - Such an entry is tried after every entry that declares less, within `INNER_OVER_CAP_MS`. What a read of one that is too large unpacked counts against no budget the other entries draw on.
 - Once `INNER_OVER_CAP_MS` is spent, the rest of them are too large to analyse here.
 - A file with the same bytes as a file it is inside is not analysed again, so an archive that holds itself ends at its first copy.
-- A container waiting for its files keeps their list while all the lists kept hold under 64 MiB. Past that the largest is dropped and read again from the container's bytes when its turn comes.
+- A container waiting for its files keeps their list while it holds under 8 MiB and all the lists kept under 64 MiB. Past that the largest is dropped and read again from the container's bytes when its turn comes.
 - The program an installer installs (an MSI's embedded cabinet, a PKG's `Payload`) is listed, and not analysed here.
 
 ## Report

@@ -27,9 +27,10 @@ Between its own analysis and its members' turn, a container keeps a hold (`Inner
 | What its verdict reads (`InnerScan.verdictKeep`) | 256 KiB of rated rows (`VERDICT_BYTES`), the most severe first |
 | Rows its readers write on it while its members are read | Its `findings`, emptied in place (`InnerScan.sink`) |
 | Its bytes | `INNER_MAX_BYTES`: the scan counted them when it read them |
-| Its listing, while small | 64 MiB of listings (`LIST_BYTES`), the largest let go first |
+| Its listing, while small | 8 MiB for one (`LIST_ONE_BYTES`), 64 MiB for all (`LIST_BYTES`), the largest let go first |
 
 - A listing of 218 KiB or less (`LIST_BYTES` over 300 files) is never let go.
+- A listing is weighed at 1 KiB an entry, plus what it keeps: `held`.
 - A listing let go is listed again by its lister alone (`_innerRelist`), under the budgets its first listing read under.
 - `_innerFinish` finishes the node (`LoupeReport.captureFinish`) and the verdict from the hold: the same node and verdict as from the whole `findings`.
 

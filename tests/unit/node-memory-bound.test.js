@@ -142,8 +142,9 @@ test('containers waiting for their files keep their bytes, not what parsing them
   // analysed before any file inside them, and wait for their turn. Each
   // parses to some 30 MB; kept whole they took the analysis past 512 MB.
   // Each keeps its 5 MB of bytes and what its report node and verdict
-  // need; its listing (60,000 entries, past the 64 MiB kept for waiting
-  // listings) is made again by its lister when its files' turn comes.
+  // need; its listing (60,000 parsed entries, past the 8 MiB one waiting
+  // listing may hold) is made again by its lister when its files' turn
+  // comes.
   const L = require(BUNDLE);
   const Z = require('../helpers/zip-damage.js');
   const many = Z.zip(Array.from({ length: 60000 }, (_, i) => [i.toString(36), 'x', { store: true }]));

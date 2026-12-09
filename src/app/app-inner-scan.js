@@ -389,8 +389,12 @@ const InnerScan = {
   // one of LIST_BYTES / INNER_MAX_FILES or less (218 KiB: some 200 entries,
   // or 200 KiB of attachments) is never let go. The listing being read is
   // outside the budget while it is read. A listing let go is made again by
-  // its lister when its files' turn comes (`_innerListing`).
+  // its lister when its files' turn comes (`_innerListing`). One listing
+  // that alone holds more than LIST_ONE_BYTES is not small: it is let go
+  // at once (a ZIP of more than some 8,000 members), so the listings kept
+  // are many small ones, never one that takes the budget by itself.
   LIST_BYTES: 64 * 1024 * 1024,
+  LIST_ONE_BYTES: 8 * 1024 * 1024,
   LIST_ENTRY_BYTES: 1024,
 
   listCost(entries) {
@@ -887,6 +891,7 @@ extendApp({
     if (!h || !h.list || h.pinned) return;
     const reg = top._lists || (top._lists = { used: 0, held: [] });
     if (reg.held.includes(h)) return;
+    if (h.cost > InnerScan.LIST_ONE_BYTES) { this._innerListLetGo(top, h); return; }
     reg.held.push(h);
     reg.used += h.cost;
     while (reg.used > InnerScan.LIST_BYTES && reg.held.length) {
