@@ -51,8 +51,8 @@ const JsEval = (() => {
   // (`Vm.lose`): what is written to it is written to it, whatever it held.
   const lostObj = (v) => isUnk(v) && !!v.was;
   // A value not known, written back as `node`; a lost object stays one,
-  // and the values it may be stay with it.
-  const unkAs = (v, node) => (v.was ? { t: 'unk', node, was: v.was } : v.may ? { t: 'unk', node, may: v.may } : unk(node));
+  // and the values it may be (or its bounds, `ivOf`) stay with it.
+  const unkAs = (v, node) => (v.was ? { t: 'unk', node, was: v.was } : v.may ? { t: 'unk', node, may: v.may } : v.iv ? { t: 'unk', node, iv: v.iv } : unk(node));
   // Arms that leave a variable or a property different, each known, leave
   // it one of their values: `{ t: 'unk', node, may: [...] }` (`Vm.join`),
   // primitives only, at most MAY_MAX of them and MAY_CHARS characters.
@@ -85,6 +85,51 @@ const JsEval = (() => {
   const markMissing = (p, v) => { if (maybeMissing(v)) p.mm = true; };
   // Two lists of values the same, in any order?
   const sameMay = (x, y) => (!x || !y ? x === y : x.length === y.length && x.every(a => y.some(b => Object.is(a, b))));
+
+  // A number known only within bounds: `{ t: 'unk', node, iv: [lo, hi] }`,
+  // both finite, lo <= hi. ECMAScript leaves the last bits of Math.sin,
+  // cos, atan2, log to the engine ("implementation-approximated"), and the
+  // engines a script meets differ there (V8, SpiderMonkey, the C runtime
+  // under JScript): what they give is a value not known that carries the
+  // bounds every engine stays within (`approxNum`). Everything that does
+  // not read the bounds treats it as not known. Arithmetic, comparisons,
+  // `++`, the integer operators and the monotone Math functions carry them
+  // on (`ivBinop`, `Math_`), and a result is known when every value
+  // between the bounds gives the same one (`Math.round(sin(x)² + cos(x)² -
+  // 1)`). A zero whose sign is not known stays bounds ([-0, 0]; `1 / x`
+  // tells them apart), which a property name and a string read as 0
+  // (`ivZero`).
+  const ivOf = (v) => (typeof v === 'number' ? (Number.isFinite(v) ? [v, v] : null) : isUnk(v) && v.iv ? v.iv : null);
+  const ivZero = (v) => isUnk(v) && !!v.iv && v.iv[0] === v.iv[1];
+  const sameIv = (x, y) => (!x || !y ? x === y : Object.is(x[0], y[0]) && Object.is(x[1], y[1]));
+  function ivMake(lo, hi, node) {
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || !(lo <= hi)) return unk(node);
+    if (Object.is(lo, hi)) return lo;
+    return { t: 'unk', node, iv: [lo, hi] };
+  }
+  // `f` (non-decreasing) over bounds.
+  const ivUp = (f, x, node) => ivMake(f(x[0]), f(x[1]), node);
+  // The integer `|`, `&`, `<<` … read (ToInt32) when it is the same for
+  // every value within the bounds, else undefined.
+  const ivInt = (x) => {
+    if (!(x[0] > -2147483649 && x[1] < 2147483648)) return undefined;
+    const a = Math.trunc(x[0]), b = Math.trunc(x[1]);
+    return a === b ? a | 0 : undefined;
+  };
+  // What a host gives for an implementation-approximated function, as
+  // bounds: `r` (this engine's) give or take 8 units in its last place,
+  // and, for sin / cos / tan of `x`, |x|·2^-60 besides (the x87 `fsin`
+  // that old C runtimes use reduces the argument with a 66-bit π). The
+  // results ECMAScript fixes (NaN, the infinities, the zeros it names) are
+  // the caller's, exact. Past 2^32 the reduction is not trusted at all.
+  function approxNum(r, x, node) {
+    if (!Number.isFinite(r)) return r;
+    if (x !== undefined && !(Math.abs(x) <= 4294967296)) return unk(node);
+    const a = Math.abs(r);
+    const ulp = a < 2.2250738585072014e-308 ? 5e-324 : Math.pow(2, Math.floor(Math.log2(a)) - 52);
+    const e = 8 * ulp + (x === undefined ? 0 : Math.abs(x) * 8.673617379884035e-19) + 5e-324;
+    return ivMake(r - e, r + e, node);
+  }
 
   // Control flow, not errors: these are thrown often (every value that
   // cannot be known), so they carry no stack trace.
@@ -1166,6 +1211,7 @@ const JsEval = (() => {
 
   function truthy(v) {
     if (isUnk(v)) {
+      if (v.iv) return v.iv[0] > 0 || v.iv[1] < 0 ? true : v.iv[0] === 0 && v.iv[1] === 0 ? false : null;
       if (!v.may) return null;
       const t = v.may.map(x => (x === MISSING ? false : !!x));
       return t.every(x => x === t[0]) ? t[0] : null;
@@ -1178,6 +1224,7 @@ const JsEval = (() => {
   // `v ?? …` takes what follows: true, false, or null when not known.
   const nullish = (v) => {
     if (!isUnk(v)) return v === null || v === undefined;
+    if (v.iv) return false;
     if (!v.may) return null;
     const t = v.may.map(x => x === null || x === undefined || x === MISSING);
     return t.every(x => x === t[0]) ? t[0] : null;
@@ -1959,7 +2006,7 @@ const JsEval = (() => {
       // (`Object.is`, written out: this runs on every write an arm follows.)
       if (a === v) return a !== 0 || 1 / a === 1 / v;
       if (a !== a && v !== v) return true;
-      return isUnk(a) && isUnk(v) && !!a.miss === !!v.miss && sameMay(a.may, v.may);
+      return isUnk(a) && isUnk(v) && !!a.miss === !!v.miss && sameMay(a.may, v.may) && sameIv(a.iv, v.iv);
     }
 
     // Values arms left (`vals`, not all the same): one of them each time,
@@ -3127,7 +3174,7 @@ const JsEval = (() => {
           if (node.computed) this.builtKey(node.prop);
           const o = this.ev(node.obj, scope);
           let k = node.prop.v;
-          if (node.computed) { const h = this.tmp(o); k = h ? this.evHolding(h, node.prop, scope) : this.ev(node.prop, scope); }
+          if (node.computed) { const h = this.tmp(o); k = h ? this.evHolding(h, node.prop, scope) : this.ev(node.prop, scope); if (ivZero(k)) k = 0; }
           return this.getProp(o, k, node);
         }
         case 'call': return this.evCall(node, scope);
@@ -3147,7 +3194,7 @@ const JsEval = (() => {
           const ts = v.may.map(x => (x === MISSING ? 'undefined' : x === null ? 'object' : typeof x));
           if (ts.every(x => x === ts[0])) return ts[0];
         }
-        if (isUnk(v)) return unk(node);
+        if (isUnk(v)) return v.iv ? 'number' : unk(node);
         if (v === null) return 'object';
         if (typeof v !== 'object') return typeof v;
         return (isT(v, 'fn') || isT(v, 'native')) ? 'function' : 'object';
@@ -3155,7 +3202,8 @@ const JsEval = (() => {
       if (node.op === 'delete') {
         if (node.x.k === 'member') {
           const o = this.ev(node.x.obj, scope);
-          const k = node.x.computed ? this.ev(node.x.prop, scope) : node.x.prop.v;
+          let k = node.x.computed ? this.ev(node.x.prop, scope) : node.x.prop.v;
+          if (ivZero(k)) k = 0;
           if (unkKey(k)) { this.anyKey(o); return unk(node); }
           if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.convMaybe(k); return unk(node); }
           let key;
@@ -3185,6 +3233,11 @@ const JsEval = (() => {
       const v = this.ev(node.x, scope);
       if (node.op === 'void') return undefined;
       if (node.op === '!' && isUnk(v)) { const t = truthy(v); return t === null ? unk(node) : !t; }
+      if (isUnk(v) && v.iv) {
+        if (node.op === '-') return ivMake(-v.iv[1], -v.iv[0], node);
+        if (node.op === '+') return unkAs(v, node);
+        if (node.op === '~') { const i = ivInt(v.iv); return i === undefined ? unk(node) : ~i; }
+      }
       if (isUnk(v)) return unk(node);
       switch (node.op) {
         case '!': return !truthy(v);
@@ -3198,6 +3251,12 @@ const JsEval = (() => {
 
     evUpdate(node, scope) {
       const old = this.ev(node.x, scope);
+      if (isUnk(old) && old.iv) {
+        const d = node.op === '++' ? 1 : -1;
+        const nv = ivMake(old.iv[0] + d, old.iv[1] + d, node);
+        this.assignTo(node.x, nv, scope);
+        return node.prefix ? nv : old;
+      }
       if (isUnk(old)) { this.assignTo(node.x, unk(node), scope); return unk(node); }
       // (A conversion that fails here: the target is still written.)
       let n;
@@ -3245,6 +3304,7 @@ const JsEval = (() => {
           o = this.ev(target.obj, scope);
           k = target.computed ? this.ev(target.prop, scope) : target.prop.v;
         }
+        if (ivZero(k)) k = 0;
         if (unkKey(k)) { if (lostObj(k)) this.convLost(); this.anyKey(o); return; }
         // (A write through a value not known: not followed.)
         if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.convMaybe(k); return; }
@@ -3541,7 +3601,46 @@ const JsEval = (() => {
       return n && typeof n.src === 'string' ? n.src.slice(n.s, n.e) : 'function () { [native code] }';
     }
 
+    // `op` on numbers one of which is known only within bounds (`ivOf`):
+    // bounds, a value, or undefined when it is not followed.
+    ivBinop(op, a, b) {
+      const x = ivOf(a), y = ivOf(b);
+      if (!x || !y) {
+        // (A zero whose sign is not known is "0" in a string.)
+        if (op === '+' && (typeof a === 'string' || typeof b === 'string') && (ivZero(a) || ivZero(b))) return this.binop(op, ivZero(a) ? 0 : a, ivZero(b) ? 0 : b);
+        return undefined;
+      }
+      switch (op) {
+        case '+': return ivMake(x[0] + y[0], x[1] + y[1], LOST);
+        case '-': return ivMake(x[0] - y[1], x[1] - y[0], LOST);
+        case '*': case '/': {
+          if (op === '/' && y[0] <= 0 && y[1] >= 0) return undefined;
+          const c = op === '*' ? [x[0] * y[0], x[0] * y[1], x[1] * y[0], x[1] * y[1]] : [x[0] / y[0], x[0] / y[1], x[1] / y[0], x[1] / y[1]];
+          return ivMake(Math.min(c[0], c[1], c[2], c[3]), Math.max(c[0], c[1], c[2], c[3]), LOST);
+        }
+        // (`x % y` is x itself while x stays on one side of 0 and short of |y|.)
+        case '%': return y[0] === y[1] && y[0] !== 0 && -Math.abs(y[0]) < x[0] && x[1] < Math.abs(y[0]) && (x[0] >= 0 || x[1] <= 0) ? a : undefined;
+        case '<': return x[1] < y[0] ? true : x[0] >= y[1] ? false : undefined;
+        case '>=': return x[1] < y[0] ? false : x[0] >= y[1] ? true : undefined;
+        case '>': return x[0] > y[1] ? true : x[1] <= y[0] ? false : undefined;
+        case '<=': return x[0] > y[1] ? false : x[1] <= y[0] ? true : undefined;
+        case '==': case '===': case '!=': case '!==': {
+          const eq = x[0] === x[1] && y[0] === y[1] && x[0] === y[0] ? true : (x[1] < y[0] || y[1] < x[0]) ? false : undefined;
+          return eq === undefined ? undefined : (op === '==' || op === '===') ? eq : !eq;
+        }
+        case '|': case '&': case '^': case '<<': case '>>': case '>>>': {
+          const i = ivInt(x), j = ivInt(y);
+          return i === undefined || j === undefined ? undefined : this.binop(op, i, j);
+        }
+        default: return undefined;
+      }
+    }
+
     binop(op, a, b) {
+      if (isUnk(a) && a.iv || isUnk(b) && b.iv) {
+        const r = this.ivBinop(op, a, b);
+        if (r !== undefined) return r;
+      }
       if (isUnk(a) || isUnk(b)) {
         // (The other side's conversion, maybe: `in` converts the name when
         // what it looks in is an object; `===` and `instanceof` convert
@@ -3778,7 +3877,8 @@ const JsEval = (() => {
     // `o.m(args)` / `o[k](args)`, `o` evaluated.
     methodCall(node, callee, o, scope) {
       if (callee.computed) this.builtKey(callee.prop);
-      const k = callee.computed ? this.ev(callee.prop, scope) : callee.prop.v;
+      let k = callee.computed ? this.ev(callee.prop, scope) : callee.prop.v;
+      if (ivZero(k)) k = 0;
       const args = this.argList(node.args, scope);
       if (!args.held) return this.method(node, o, k, args, scope);
       try { return this.method(node, o, k, args, scope); } finally { this.b.release(args.held); }
@@ -4587,9 +4687,43 @@ const JsEval = (() => {
       }));
       g.set('Array', Array_);
       const Math_ = { t: 'obj', p: new Map() };
+      // (Numbers known within bounds, `ivOf`: a function that never goes
+      // down gives the bounds of its value at each end; `abs` and `pow`
+      // their own; the others, a value not known.)
+      const mathIv = (k, a, node) => {
+        if (!a.length || !a.every(x => ivOf(x) && (!isUnk(x) || x.iv))) return unk(node);
+        const x = ivOf(a[0]);
+        switch (k) {
+          case 'floor': case 'ceil': case 'round': case 'trunc': case 'sign': case 'sqrt': return ivUp(Math[k], x, node);
+          case 'abs': return x[0] >= 0 ? ivUp(Math.abs, x, node) : x[1] <= 0 ? ivMake(-x[1], -x[0], node) : ivMake(0, Math.max(-x[0], x[1]), node);
+          case 'min': case 'max': {
+            self.b.work(a.length);
+            let lo = k === 'min' ? Infinity : -Infinity, hi = lo;
+            for (const v of a) { const y = ivOf(v); lo = Math[k](lo, y[0]); hi = Math[k](hi, y[1]); }
+            return ivMake(lo, hi, node);
+          }
+          case 'pow': {
+            // (A power an integer the script gave, as `x * x`: its sign by
+            // the bounds; the engine's `pow` may be off in its last place.)
+            const y = ivOf(a[1]);
+            const n = y && y[0] === y[1] ? y[0] : NaN;
+            if (!Number.isInteger(n) || Math.abs(n) > 64 || isUnk(a[1])) return unk(node);
+            if (n === 0) return 1;
+            if (n < 0 && x[0] <= 0 && x[1] >= 0) return unk(node);
+            const p0 = Math.pow(x[0], n), p1 = Math.pow(x[1], n);
+            let lo = Math.min(p0, p1), hi = Math.max(p0, p1);
+            if (n % 2 === 0 && x[0] < 0 && x[1] > 0) lo = 0;
+            // (A zero is exact: `pow(±0, n)`.)
+            const wl = lo === 0 ? [lo, lo] : ivOf(approxNum(lo, undefined, node)), wh = hi === 0 ? [hi, hi] : ivOf(approxNum(hi, undefined, node));
+            if (!wl || !wh) return unk(node);
+            return ivMake(wl[0], wh[1], node);
+          }
+          default: return unk(node);
+        }
+      };
       for (const k of ['floor', 'ceil', 'round', 'abs', 'min', 'max', 'pow', 'sqrt', 'trunc', 'sign']) {
         Math_.p.set(k, nat(k, (t, a, node) => {
-          if (a.some(isUnk)) return unk(node);
+          if (a.some(isUnk)) return mathIv(k, a, node);
           if (k === 'min' || k === 'max') {
             self.b.work(a.length);
             let r = k === 'min' ? Infinity : -Infinity;
@@ -4599,13 +4733,32 @@ const JsEval = (() => {
           return Math[k](toNum(a[0]), toNum(a[1]));
         }));
       }
+      // sin, cos, atan2 and log are approximated by each engine: the
+      // results ECMAScript fixes are exact (NaN, the infinities, the zeros
+      // it names, log(1)); any other, bounds (`approxNum`).
+      const approx = (k, f) => Math_.p.set(k, nat(k, (t, a, node) => {
+        if (a.some(isUnk)) return unk(node);
+        return f(toNum(self.toPrim(a[0], 'number')), toNum(self.toPrim(a[1], 'number')), node);
+      }));
+      approx('sin', (x, _, node) => (x === 0 || !Number.isFinite(x) ? Math.sin(x) : approxNum(Math.sin(x), x, node)));
+      approx('cos', (x, _, node) => (!Number.isFinite(x) ? NaN : x === 0 ? 1 : approxNum(Math.cos(x), x, node)));
+      approx('log', (x, _, node) => (x !== x || x <= 0 || x === 1 || x === Infinity ? Math.log(x) : approxNum(Math.log(x), undefined, node)));
+      approx('atan2', (y, x, node) => {
+        if (y !== y || x !== x) return NaN;
+        // (y a zero, x positive or +0; y finite, x +Infinity: a zero of
+        // y's sign.)
+        if ((y === 0 && (x > 0 || Object.is(x, 0))) || (Number.isFinite(y) && x === Infinity)) return y < 0 || Object.is(y, -0) ? -0 : 0;
+        return approxNum(Math.atan2(y, x), undefined, node);
+      });
       Math_.p.set('random', nat('random', (t, a, node) => unk(node)));
-      Math_.p.set('PI', Math.PI);
+      // (The constants are the Number values ECMAScript names: exact.)
+      for (const k of ['PI', 'E', 'LN10', 'LN2', 'LOG10E', 'LOG2E', 'SQRT1_2', 'SQRT2']) Math_.p.set(k, Math[k]);
       g.set('Math', Math_);
       const text = (v, hint) => { const x = toStr(self.toPrim(v, hint || 'string')); self.b.work(x.length); return x; };
       g.set('parseInt', nat('parseInt', (t, a, node) => { if (a.some(isUnk)) return unk(node); return parseInt(text(a[0]), a[1] === undefined ? undefined : toNum(a[1])); }));
       g.set('parseFloat', nat('parseFloat', (t, a, node) => { if (a.some(isUnk)) return unk(node); return parseFloat(text(a[0])); }));
-      g.set('isNaN', nat('isNaN', (t, a, node) => (isUnk(a[0]) ? unk(node) : isNaN(toNum(isPrim(a[0]) ? a[0] : self.toPrim(a[0], 'number'))))));
+      g.set('isNaN', nat('isNaN', (t, a, node) => (isUnk(a[0]) ? (a[0].iv ? false : unk(node)) : isNaN(toNum(isPrim(a[0]) ? a[0] : self.toPrim(a[0], 'number'))))));
+      g.set('isFinite', nat('isFinite', (t, a, node) => (isUnk(a[0]) ? (a[0].iv ? true : unk(node)) : isFinite(toNum(isPrim(a[0]) ? a[0] : self.toPrim(a[0], 'number'))))));
       g.set('Number', nat('Number', (t, a, node) => (isUnk(a[0]) ? unk(node) : !a.length ? 0 : toNum(isPrim(a[0]) ? a[0] : self.toPrim(a[0], 'number')))));
       g.set('Boolean', nat('Boolean', (t, a, node) => (isUnk(a[0]) ? unk(node) : !!truthy(a[0]))));
       // A function of one string; what it returns may be several times

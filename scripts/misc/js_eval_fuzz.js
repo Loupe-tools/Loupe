@@ -13,6 +13,8 @@
 //   node scripts/misc/js_eval_fuzz.js 400 1 --arms    # arrays changed in place in arms, primitives' `this`,
 //                                                     # `finally` by way out, early returns, `?:` / `&&` with
 //                                                     # writes, a memoising decoder, `with`, `arguments`, …
+//   node scripts/misc/js_eval_fuzz.js 400 1 --math    # Math.sin / cos / atan2 / log, pow, round, …,
+//                                                     # isFinite on edge values, and arithmetic on them
 //   node scripts/misc/js_eval_fuzz.js 400 1 --ext --vs /path/to/main   # and another tree, seed by seed
 //   node scripts/misc/js_eval_fuzz.js 400 1 --json out.json   # each seed's outcome
 //   node scripts/misc/js_eval_fuzz.js 1 18 --show    # one seed: the program, Node's line, the evaluator's
@@ -36,6 +38,12 @@
 // `resolved`) and programs (`total`, `progsResolved`: those with a value
 // resolved).
 //
+// `--math`: the engine of the second run (length 1) is another engine:
+// its Math.sin, cos, atan2 and log are off by up to four units in the
+// last place, at random, where ECMAScript does not fix the result. A
+// value the evaluator knows must hold on every engine: one that differs
+// there is "unsound".
+//
 // `--vs <tree>` runs another tree's evaluator on the same programs and
 // counts, besides each tree's own, the values where this tree is wrong
 // (or unsound) and the other right or unresolved ("worse"), and the
@@ -49,7 +57,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-let BIG = false, LABELS = false, EXT = false, ARMS = false;
+let BIG = false, LABELS = false, EXT = false, ARMS = false, MATH = false;
 
 let rnd;
 function rng(seed) {
@@ -220,8 +228,42 @@ function block(d, inLoop, inFn, labels) {
   for (let i = 0; i < n; i++) out.push(stmt(d, inLoop, inFn, labels));
   return out.join(' ');
 }
+// Numbers for `--math`: edges of the functions, of the conversions, of
+// ToInt32 and of the sign of zero.
+const MLITS = ['0', '-0', '1', '-1', '2', '0.5', '-0.5', '3', '549', '702', '1e-300', '5e-324', '-5e-324', '1e308', '4294967296', '4294967297', '1e10',
+  '3.141592653589793', 'NaN', 'Infinity', '-Infinity', "'3'", "''", 'null', 'undefined', 'true', '[]', '[2]', '0.49999999999999994', '-0.49999999999999994',
+  '1e-17', '-1e-17', '2.5', '-2.5', '0.1', '1e16', 'WScript.Arguments.length'];
+function mexpr(d) {
+  if (d > 3 || rnd() < 0.2) return pick(MLITS);
+  const r = rnd();
+  if (r < 0.35) return 'Math.' + pick(['sin', 'cos', 'log', 'round', 'floor', 'ceil', 'trunc', 'abs', 'sign', 'sqrt']) + '(' + mexpr(d + 1) + ')';
+  if (r < 0.45) return 'Math.' + pick(['atan2', 'pow', 'min', 'max']) + '(' + mexpr(d + 1) + ', ' + mexpr(d + 1) + ')';
+  if (r < 0.5) return 'Math.pow(' + mexpr(d + 1) + ', ' + pick(['2', '3', '-1', '-2', '0', '0.5', '64', '65']) + ')';
+  if (r < 0.8) return '(' + mexpr(d + 1) + ' ' + pick(['+', '-', '*', '/', '%', '<', '>', '<=', '>=', '==', '===', '!=', '|', '&', '^', '<<', '>>', '>>>']) + ' ' + mexpr(d + 1) + ')';
+  if (r < 0.88) return pick(['-', '+', '~', '!', 'typeof ']) + '(' + mexpr(d + 1) + ')';
+  if (r < 0.93) return pick(['isFinite', 'isNaN', 'String']) + '(' + mexpr(d + 1) + ')';
+  if (r < 0.97) return '(' + mexpr(d + 1) + ' ? ' + mexpr(d + 1) + ' : ' + mexpr(d + 1) + ')';
+  return "['a','b','c'][" + mexpr(d + 1) + ']';
+}
+// The second engine of `--math` (see above), run before the program.
+const OTHER_ENGINE = '(function () { var s = 12345; function r() { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }\n'
+  + '  var f = new Float64Array(1), u = new BigInt64Array(f.buffer);\n'
+  + '  function off(v) { if (!isFinite(v) || Math.abs(v) < 1e-300) return v; f[0] = v; u[0] += BigInt(Math.floor(r() * 9) - 4); return f[0]; }\n'
+  + "  ['sin', 'cos', 'log'].forEach(function (n) { var o = Math[n]; Math[n] = function (x0) { var x = Number(x0), v = o(x); return (n === 'log' && x === 1) || (n === 'cos' && x === 0) ? v : off(v); }; });\n"
+  + '  var a2 = Math.atan2; Math.atan2 = function (y, x) { return off(a2(y, x)); };\n})();\n';
 function prog() {
   fnN = 0; lblN = 0;
+  if (MATH) {
+    const out = [];
+    let src = '';
+    for (let i = 0; i < 6; i++) { src += 'var v' + i + ' = ' + mexpr(0) + ';\n'; out.push('String(v' + i + ") + '|' + (1 / v" + i + ')'); }
+    // (The droppers' loop counter: sin² + cos² - 1, rounded.)
+    const arg = () => pick(['549', '702', '1', '33', '1e6', '-3', '0.1']);
+    src += 'var w = Math.round(Math.pow(Math.sin(' + arg() + '), 2) + Math.pow(Math.cos(' + arg() + '), 2) - 1), q = [];\n'
+      + 'while (true) { if (w >= ' + pick(['1', '3', '6']) + ') break; q[w] = String.fromCharCode(97 + w); w++; }\n';
+    out.push("q.join('')", 'w', '1 / Math.round(Math.sin(' + arg() + ') * 1e-20)');
+    return src + ends(out);
+  }
   if (ARMS) {
     const head = "var a = 's', b = '', arr = ['h', 'c', 'm'], o = { k: 'v' }, G = null, getS = null;\n"
       + "String.prototype.tw = function () { return this + this; }; Number.prototype.inc = function () { return this + 1; }; String.prototype.ty = function () { return typeof this; };\n"
@@ -301,7 +343,7 @@ function fuzz(L, opts) {
   const o = opts || {};
   const START = o.start || 1, SEEDS = o.seeds || 400, KEEP = o.keep || null, SHOW = !!o.show, VS = o.vs || null;
   const log = o.log || (() => {});
-  BIG = !!o.big; LABELS = !!o.labels; EXT = !!o.ext; ARMS = !!o.arms;
+  BIG = !!o.big; LABELS = !!o.labels; EXT = !!o.ext; ARMS = !!o.arms; MATH = !!o.math;
   let wrong = 0, unsound = 0, resolved = 0, total = 0, slow = 0, values = 0, progsResolved = 0;
   const other = { wrong: 0, unsound: 0, resolved: 0, progsResolved: 0, worse: 0, better: 0, gained: 0, lost: 0 };
   const seeds = {};
@@ -319,7 +361,7 @@ function fuzz(L, opts) {
         const lines = [];
         const ws = { Echo: (x) => lines.push(String(x)), Arguments: { length: n }, Quit: () => { throw new Error('quit'); } };
         if (EXT || ARMS) ws.Probe = () => {};
-        vm.runInNewContext(src, { WScript: ws }, { timeout: 5000 });
+        vm.runInNewContext((MATH && n ? OTHER_ENGINE : '') + src, { WScript: ws }, { timeout: 5000 });
         if (lines.length < K) throw new Error('fewer lines');
         return lines.slice(-K);
       };
@@ -357,7 +399,7 @@ function fuzz(L, opts) {
       }
     });
   }
-  const summary = { start: START, seeds: SEEDS, big: BIG, labels: LABELS, ext: EXT, arms: ARMS, total, progsResolved, values, resolved, wrong, unsound, slow };
+  const summary = { start: START, seeds: SEEDS, big: BIG, labels: LABELS, ext: EXT, arms: ARMS, math: MATH, total, progsResolved, values, resolved, wrong, unsound, slow };
   if (VS) summary.vs = other;
   return { summary, seeds };
 }
@@ -373,7 +415,7 @@ if (require.main === module) {
   const vsTree = flag('--vs');
   const vs = vsTree ? require(path.join(path.resolve(vsTree), 'scripts', 'misc', 'deobf_depth.js')).loadLoupe({}) : null;
   const res = fuzz(loadLoupe({}), {
-    seeds: +(nums[0] || 400), start: +(nums[1] || 1), big: argv.includes('--big'), labels: argv.includes('--labels'), ext: argv.includes('--ext'), arms: argv.includes('--arms'), vs,
+    seeds: +(nums[0] || 400), start: +(nums[1] || 1), big: argv.includes('--big'), labels: argv.includes('--labels'), ext: argv.includes('--ext'), arms: argv.includes('--arms'), math: argv.includes('--math'), vs,
     keep: flag('--keep'), show: argv.includes('--show'), log: (l) => console.log(l),
   });
   console.log(JSON.stringify(res.summary));
