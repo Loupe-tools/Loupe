@@ -883,6 +883,10 @@ body.dark .btn-pill-group .tb-btn+.tb-btn {
   display: flex;
   align-items: center;
   gap: 8px;
+  /* A pane too narrow for one row gets two: nothing is drawn over
+     anything else. */
+  flex-wrap: wrap;
+  row-gap: 6px;
   width: 100%;
   margin-bottom: 16px;
   padding: 6px;
@@ -911,7 +915,9 @@ body.dark .btn-pill-group .tb-btn+.tb-btn {
   flex: 1;
   align-items: center;
   gap: 2px;
-  min-width: 0;
+  /* Never narrower than its box and its two buttons: it wraps to a row
+     of its own before they are drawn over the zoom control. */
+  min-width: min-content;
 }
 
 .vt-search-icon {
@@ -992,6 +998,8 @@ body.dark .btn-pill-group .tb-btn+.tb-btn {
   flex-shrink: 0;
   align-items: center;
   gap: 2px;
+  /* At the right of its row, also when it has wrapped to the second. */
+  margin-left: auto;
 }
 
 #zoom-level {
