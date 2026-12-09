@@ -1557,7 +1557,7 @@ const ExeContents = (() => {
           claims = withSfx;
         } else {
           sfx.info.apart = true;
-          if (sfxHit.sfx) sfxHit.sfx = Object.assign({}, sfxHit.sfx, { why: sfxHit.sfx.why + '; what it read is also listed as the program\'s listing lists it without this reader (taking it out would change another file the listing has), so some bytes are analysed twice' });
+          if (sfxHit.sfx) sfxHit.sfx = Object.assign({}, sfxHit.sfx, { why: sfxHit.sfx.why + '; the program\'s listing is left as it is without this reader (no file it lists starts with the archive or its block, or taking out what this reader read would change another one), so some bytes may be analysed twice' });
         }
       }
       mine = r.members;

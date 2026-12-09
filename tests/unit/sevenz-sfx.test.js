@@ -143,7 +143,7 @@ test('7z SFX: what it read is taken out of the listing only where the piece the 
   assert.deepEqual(plain(bySource(f, 'sevenz').map(e => e.path)), ['[7z SFX configuration].txt', 'readme.txt', 'setup.cmd']);
   const w = wrapper(f);
   assert.equal(w.unpacked, 'yes');
-  assert.match(w.why, /also listed as the program's listing lists it without this reader/);
+  assert.match(w.why, /the program's listing is left as it is without this reader/);
   assert.ok(!f.exeInfo.contents.notListed.some(x => /7z self-extractor/.test(x.why)), JSON.stringify(plain(f.exeInfo.contents.notListed)));
 });
 
