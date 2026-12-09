@@ -99,8 +99,9 @@ class CodecBudget {
 
   reset() { this.used = 0; this.clock = null; this.again = 0; }
 
-  // What it has spent, and that again (the contents scan analyses a file a
-  // second time without charging it twice: src/app/app-inner-scan.js). The
+  // What it has spent, and that again (the contents scan lists a waiting
+  // container again under the budget its first listing read, without
+  // charging it twice: src/app/app-inner-scan.js). The
   // clock is set back in place: a reader may hold it.
   snapshot() { return { used: this.used, again: this.again, clock: this.clock ? Object.assign({}, this.clock) : null }; }
   restore(s) {

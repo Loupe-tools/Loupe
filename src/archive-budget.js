@@ -146,8 +146,9 @@ class ArchiveBudget {
     return `the archive budget of ${Math.round(ArchiveBudget._byteCap() / (1024 * 1024))} MiB decoded for the opened file and everything in it is spent`;
   }
 
-  // What it has spent, and that again (the contents scan analyses a file a
-  // second time without charging it twice: src/app/app-inner-scan.js).
+  // What it has spent, and that again (the contents scan lists a waiting
+  // container again under the budget its first listing read, without
+  // charging it twice: src/app/app-inner-scan.js).
   snapshot() { return { entries: this._entries, bytes: this._bytes, reason: this._reason }; }
   restore(s) {
     if (!s) return;
