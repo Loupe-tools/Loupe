@@ -34,7 +34,9 @@
 //            and left to the program's listing); each data block a member
 //            is read from (its length word and its bytes); for a solid
 //            payload the one compressed stream to the length the
-//            firstheader gives; of a 7z archive stored in a block and read
+//            firstheader gives, if a member is read from it (one no
+//            member is read from is claimed only to its end when it
+//            holds the header alone); of a 7z archive stored in a block and read
 //            in place, what the 7z reader reads of it; the CRC. What a
 //            compressed stream holds that no instruction reads is found as
 //            the files are read, never ahead of them: a data block's past
@@ -117,7 +119,8 @@
 //     before its place starts it again (charged to the decode budget).
 //     Skipped-through bytes are work: charged to the decode budget; the
 //     archive budget counts what is handed out. Nothing is decoded before
-//     a file is asked for. What a stream holds past the last bytes a file
+//     a file is asked for (but one read past a solid stream's header,
+//     with the header, to see whether the stream holds anything else). What a stream holds past the last bytes a file
 //     reads of it (a solid stream after its last file, an icon's block
 //     after the icon) is decoded as part of that file's read, at most the
 //     per-file cap more, keeping nothing; if it stops, it says so (info).
