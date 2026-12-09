@@ -1128,12 +1128,22 @@ Object.assign(EncodedContentDetector.prototype, {
       const kwHere = !lits ? srcKw : ScriptEval.keywordsIn(hay);
       let novel = false;
       for (const k of ScriptEval.keywordsIn(low)) if (!kwHere.has(k)) { keywords.add(k); novel = true; }
-      const chunk = v.length > budget ? v.slice(0, budget) : v;
+      let chunk = v.length > budget ? v.slice(0, budget) : v;
       budget -= chunk.length;
+      // A string that is all Base64 (a short one is below the finders'
+      // floor: a URL in a string table the script decodes with a call the
+      // model does not have) is read for what it decodes to, when that is
+      // text.
+      const b64 = this._scriptEvalBase64Text(chunk);
+      if (b64) {
+        work -= chunk.length * 2;
+        chunk = b64;
+        for (const k of ScriptEval.keywordsIn(b64.toLowerCase())) if (!kwHere.has(k)) { keywords.add(k); novel = true; }
+      }
       // Every indicator the extractor reads (a URL, an address, a path, an
       // e-mail) has one of these characters: a string without any is not
       // read for them.
-      if (!/[.:/\\@]/.test(chunk)) { if (novel || lits) { if (textLen + v.length <= ScriptEval.NOVEL_TEXT) { texts.push(v); textLen += v.length + 1; } } continue; }
+      if (!/[.:/\\@]/.test(chunk)) { const t = b64 || v; if (novel || lits) { if (textLen + t.length <= ScriptEval.NOVEL_TEXT) { texts.push(t); textLen += t.length + 1; } } continue; }
       work -= chunk.length * 8 + 4096;
       for (const i of (this._extractIOCsFromDecoded(new TextEncoder().encode(chunk)) || [])) {
         if (!i || !i.url || hasUnresolvedSentinel(i.url)) continue;
@@ -1146,9 +1156,22 @@ Object.assign(EncodedContentDetector.prototype, {
         novel = true;
         if (!seenIoc.has(i.type + '\u0000' + i.url)) { seenIoc.add(i.type + '\u0000' + i.url); iocs.push(i); }
       }
-      if ((novel || lits) && textLen + v.length <= ScriptEval.NOVEL_TEXT) { texts.push(v); textLen += v.length + 1; }
+      // (What a Base64 string decodes to is what the other decoders read:
+      // Base64 strings side by side would read as one wrapped block.)
+      const t = b64 || v;
+      if ((novel || lits) && textLen + t.length <= ScriptEval.NOVEL_TEXT) { texts.push(t); textLen += t.length + 1; }
     }
     return { keywords: Array.from(keywords), iocs, text: texts.join('\n') };
+  },
+
+  // `s` read as Base64 (either alphabet), 16 to 4096 characters, when it
+  // decodes to printable text; else null.
+  _scriptEvalBase64Text(s) {
+    if (s.length < 16 || s.length > 4096 || !/^[A-Za-z0-9+/\-_]+={0,2}$/.test(s) || s.length % 4 === 1 || !/[0-9+/\-_=]/.test(s)) return null;
+    const b = typeof this._decodeBase64 === 'function' ? this._decodeBase64(s) : null;
+    if (!b || b.length < 8) return null;
+    for (const x of b) if (x < 0x20 ? x !== 0x09 && x !== 0x0a && x !== 0x0d : x > 0x7e) return null;
+    return String.fromCharCode.apply(null, b);
   },
 
   // The command lines a VBScript / JScript candidate built that start
