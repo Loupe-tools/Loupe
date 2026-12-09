@@ -89,7 +89,14 @@ const NsisInstaller = (() => {
   const STRING_SCAN = 65536;
   const LANG_DEPTH = 4;
   const MEMO_CHARS = 16 * 1024 * 1024;
+  // What one kept string costs the memo besides its characters.
+  const MEMO_ENTRY = 64;
+  const PATH_CHARS = 1024;
   const FACT_ROWS = 500;
+  const FACT_CHARS = 2 * 1024 * 1024;
+  const VALUE_CHARS = 2048;
+  // How often (in characters resolved) a string's walk reads the clock.
+  const CLOCK_CHARS = 65536;
   const LIST_ITEMS = 4096;      // data items walked past the last one named (not solid)
   const fmt = (n) => Number(n).toLocaleString('en-US');
   const L = () => api.limits();
@@ -160,10 +167,12 @@ const NsisInstaller = (() => {
 
   // ── The firstheader and the header block ───────────────────────────────
   // Decodes the header block as the stub does (fileform.c loadHeaders and
-  // _dodecomp), trying the methods that fit. { header, solid, method,
-  // dataStart (non-solid: in the file) | dataPos (solid: in the stream),
-  // read: [start, end) of the file the header decode read, errors }.
-  function loadHeader(bytes, fh, opts, findFail) {
+  // _dodecomp), trying the layouts and methods that fit, in turn, until
+  // one gives a header whose tables read (`accept(header)` → the model, or
+  // null). { model, solid, method, dataStart (not solid: in the file) |
+  // dataPos (solid: in the stream), read: [start, end) of the file the
+  // header decode read } or { error }.
+  function loadHeader(bytes, fh, opts, accept) {
     const flags = u32(bytes, fh);
     const hlen = u32(bytes, fh + 20);
     const total = u32(bytes, fh + 24);
@@ -184,15 +193,18 @@ const NsisInstaller = (() => {
       if (!comp && len >= hlen && start + 4 + hlen <= bytes.length) {
         // Stored: the stub reads the header's length of it, and the data
         // block starts there.
-        return { header: bytes.slice(start + 4, start + 4 + hlen), solid: false, method: 'stored', dataStart: start + 4 + hlen, read: [fh, start + 4 + hlen], streamEnd, payloadEnd };
+        const model = accept(bytes.slice(start + 4, start + 4 + hlen));
+        if (model) return { model, solid: false, method: 'stored', dataStart: start + 4 + hlen, read: [fh, start + 4 + hlen], streamEnd, payloadEnd };
+        tried.push('stored (one block): its tables do not read');
       }
       if (comp && start + 4 + len <= bytes.length && len > 0) {
         for (const m of candidates(bytes, start + 4)) {
           const s = open(m, bytes.subarray(start + 4, start + 4 + len), opts);
           const r = readSome(s, hlen);
           if (r.error && (r.error.code === 'budget' || r.error.code === 'time')) return { error: 'the header block was not decoded: ' + r.error.message, limit: true };
-          if (r.out.length === hlen) return { header: r.out, solid: false, method: m, dataStart: start + 4 + len, read: [fh, start + 4 + len], streamEnd, payloadEnd };
-          tried.push(METHOD_LABEL[m] + ' (one block): ' + (r.error ? r.error.message : fmt(r.out.length) + ' bytes, not ' + fmt(hlen)));
+          const model = r.out.length === hlen ? accept(r.out) : null;
+          if (model) return { model, solid: false, method: m, dataStart: start + 4 + len, read: [fh, start + 4 + len], streamEnd, payloadEnd };
+          tried.push(METHOD_LABEL[m] + ' (one block): ' + (r.out.length === hlen ? 'its tables do not read' : r.error ? r.error.message : fmt(r.out.length) + ' bytes, not ' + fmt(hlen)));
         }
       }
     }
@@ -207,11 +219,11 @@ const NsisInstaller = (() => {
         if (!(n >= hlen)) { tried.push(METHOD_LABEL[m] + ' (solid): ' + (head.error ? head.error.message : 'its first item is not the header')); continue; }
         const r = readSome(s, hlen);
         if (r.error && (r.error.code === 'budget' || r.error.code === 'time')) return { error: 'the header block was not decoded: ' + r.error.message, limit: true };
-        if (r.out.length === hlen) return { header: r.out, solid: true, method: m, dataPos: 4 + hlen, read: [fh, streamEnd], streamEnd, payloadEnd };
-        tried.push(METHOD_LABEL[m] + ' (solid): ' + (r.error ? r.error.message : fmt(r.out.length) + ' bytes, not ' + fmt(hlen)));
+        const model = r.out.length === hlen ? accept(r.out) : null;
+        if (model) return { model, solid: true, method: m, dataPos: 4 + hlen, read: [fh, streamEnd], streamEnd, payloadEnd };
+        tried.push(METHOD_LABEL[m] + ' (solid): ' + (r.out.length === hlen ? 'its tables do not read' : r.error ? r.error.message : fmt(r.out.length) + ' bytes, not ' + fmt(hlen)));
       }
     }
-    if (findFail) findFail(tried);
     return { error: 'the header block did not decode with any method NSIS writes (' + tried.join('; ') + ')' };
   }
 
@@ -284,6 +296,8 @@ const NsisInstaller = (() => {
   // The string decoder of one header (util.c GetNSISString): `unicode`,
   // `codes` (3: NSIS 3's 1..4; 2: NSIS 2's 252..255), the string table and
   // the language table chosen. Returns resolve(ptr, display) and stats.
+  // Thrown out of a walk whose clock ran out.
+  const LATE = { late: true };
   function strings(m, budget) {
     const h = m.h;
     const sOff = m.blocks[NB.STRINGS].off, sEnd = m.blocks[NB.LANGTABLES].off;
@@ -344,7 +358,7 @@ const NsisInstaller = (() => {
       while (i < stop && out.length < STRING_CHARS) {
         const c = at(i++);
         if (!c) break;
-        budget.chars++;
+        if (++budget.chars % CLOCK_CHARS === 0 && budget.deadline > 0 && Date.now() > budget.deadline) throw LATE;
         if (isCode(c)) {
           if (c === SKIP) {
             if (i >= stop) break;
@@ -364,7 +378,7 @@ const NsisInstaller = (() => {
       }
       if (out.length > STRING_CHARS) out = out.slice(0, STRING_CHARS);
       if (out.length >= STRING_CHARS || (i >= stop && i < nChars && at(i))) out += '…';
-      if (reuse && memoChars + out.length <= MEMO_CHARS) { mm.set(key, out); memoChars += out.length; }
+      if (reuse && memoChars + out.length + MEMO_ENTRY <= MEMO_CHARS) { mm.set(key, out); memoChars += out.length + MEMO_ENTRY; }
       return out;
     }
     // Whether the string starts with a variable, a folder or a language
@@ -464,7 +478,7 @@ const NsisInstaller = (() => {
   // writes (File, WriteUninstaller, binary registry data), the calls that
   // matter, and the listing text. The files first, over all entries, under
   // the clock; then the listing.
-  function walkScript(m, S, deadline) {
+  function walkScript(m, S, deadline, keepMax) {
     const h = m.h;
     const eOff = m.blocks[NB.ENTRIES].off, nEnt = m.blocks[NB.ENTRIES].num;
     const ent = (i) => {
@@ -481,15 +495,23 @@ const NsisInstaller = (() => {
     // them, in the order they lie.
     const sub = new Map();
     const OUTDIR = 22, _OUTDIR = 31;
+    let named = 0;
+    // At most `keepMax` files kept (the first, in the order the script
+    // writes them); the rest counted. A name is kept to PATH_CHARS.
     const add = (f) => {
+      if (f.name.length > PATH_CHARS) f.name = f.name.slice(0, PATH_CHARS) + '…';
       const k = f.kind + '\u0000' + f.name + '\u0000' + f.data;
       if (seen.has(k)) { dupes++; return; }
+      named++;
+      if (files.length >= keepMax) return;
       seen.add(k);
       files.push(f);
     };
     let i = 0;
+    const timedOut = () => stops.push('the script was walked for the files it writes only to instruction ' + fmt(i) + ' of ' + fmt(nEnt) + ' (out of time)');
+    try {
     for (; i < nEnt; i++) {
-      if ((i & 255) === 0 && late()) { stops.push('the script was walked for the files it writes only to instruction ' + fmt(i) + ' of ' + fmt(nEnt) + ' (out of time)'); break; }
+      if ((i & 63) === 0 && late()) { timedOut(); break; }
       const e = ent(i);
       const w = e[0];
       if (w === 11 && e[2]) sub.set(OUTDIR, S.resolve(e[1], false, sub));
@@ -507,7 +529,11 @@ const NsisInstaller = (() => {
         add({ kind: 'regbin', entry: i, name: '[registry data]\\' + rootName(e[1]) + '\\' + S.resolve(e[2], false) + '\\' + S.resolve(e[3], false), data: e[4] >>> 0 });
       }
     }
-    return { files, walked: i, stops, dupes };
+    } catch (err) {
+      if (err !== LATE) throw err;
+      timedOut();
+    }
+    return { files, walked: i, stops, dupes, named, timed: i < nEnt };
   }
 
   // The listing: pages, sections and functions marked where their code
@@ -533,23 +559,27 @@ const NsisInstaller = (() => {
     const fnName = new Map();
     const fn = (addr, name) => { if (addr >= 0 && addr < nEnt && !fnName.has(addr)) { fnName.set(addr, name); mark(addr, 'Function ' + name); } };
     const pre = m.uninst ? 'un.' : '';
+    const short = (t) => (t.length > 256 ? t.slice(0, 256) + '…' : t);
+    let nSections = 0;
+    const pages = [];
+    try {
     if (m.std) {
       const cb = ['.onInit', '.onInstSuccess', '.onInstFailed', '.onUserAbort', '.onGUIInit', '.onGUIEnd', '.onMouseOverSection', '.onVerifyInstDir', '.onSelChange', '.onRebootFailed'];
       const base = (m.wide ? 4 + 96 : 4 + 64) + 40;
       cb.forEach((n, k) => fn(i32(h, base + 4 * k), (m.uninst ? n.replace('.on', 'un.on') : n)));
     }
-    const sections = [];
     const sb = m.blocks[NB.SECTIONS];
-    for (let k = 0; k < sb.num && k < 100000; k++) {
+    for (let k = 0; k < sb.num; k++) {
+      if ((k & 63) === 0 && late()) throw LATE;
       const p = sb.off + k * m.secSize;
-      const s = { name: S.resolve(i32(h, p), true), flags: i32(h, p + 8), code: i32(h, p + 12), size: i32(h, p + 16), kb: i32(h, p + 20) };
-      sections.push(s);
-      const kind = s.flags & 2 ? 'SectionGroup' : s.flags & 4 ? 'SectionGroupEnd' : 'Section';
-      if (kind === 'Section') mark(s.code, 'Section "' + s.name + '"' + (s.size > 0 ? ' ; ' + fmt(s.size) + ' instructions' : ''));
+      const flags = i32(h, p + 8), code = i32(h, p + 12), size = i32(h, p + 16);
+      nSections++;
+      // A section group's start and end hold no code of their own.
+      if (!(flags & 6)) mark(code, 'Section "' + short(S.resolve(i32(h, p), true)) + '"' + (size > 0 ? ' ; ' + fmt(size) + ' instructions' : ''));
     }
-    const pages = [];
     const pb = m.blocks[NB.PAGES];
-    for (let k = 0; k < pb.num && k < 100000; k++) {
+    for (let k = 0; k < pb.num; k++) {
+      if ((k & 63) === 0 && late()) throw LATE;
       const p = pb.off + 64 * k;
       const wp = i32(h, p + 4);
       const pg = { kind: wp >= 0 && wp < PAGES.length ? PAGES[wp] : 'page' + wp, pre: i32(h, p + 8), show: i32(h, p + 12), leave: i32(h, p + 16) };
@@ -559,15 +589,23 @@ const NsisInstaller = (() => {
       fn(pg.leave, pre + 'page_' + k + '_leave');
     }
     for (let i = 0; i < nEnt; i++) {
-      const e = ent(i);
-      if (e[0] === 5 && e[1] > 0) fn(e[1] - 1, pre + 'func_' + (e[1] - 1));
+      if ((i & 4095) === 0 && late()) throw LATE;
+      const p = eOff + 28 * i;
+      if (i32(h, p) === 5 && i32(h, p + 4) > 0) fn(i32(h, p + 4) - 1, pre + 'func_' + (i32(h, p + 4) - 1));
     }
-    facts.sections = sections.length;
-    facts.pages = pages.map(p => p.kind);
+    } catch (err) {
+      if (err !== LATE) throw err;
+      timed = true;
+    }
+    facts.sections = nSections;
+    facts.pages = pages.slice(0, 64).map(p => p.kind);
     facts.functions = fnName.size;
     add('; NSIS ' + (m.codes === 3 ? '3' : '2') + ' ' + (m.uninst ? 'uninstaller' : 'installer') + ' script, as Loupe lists it from the compiled header');
-    add('; ' + (m.unicode ? 'Unicode' : 'ANSI') + ' strings' + (m.target64 ? ', 64-bit target' : '') + '; ' + fmt(pages.length) + ' pages, ' + fmt(sections.length) + ' sections, ' + fmt(fnName.size) + ' functions, ' + fmt(nEnt) + ' instructions');
+    add('; ' + (m.unicode ? 'Unicode' : 'ANSI') + ' strings' + (m.target64 ? ', 64-bit target' : '') + '; ' + fmt(pages.length) + ' pages, ' + fmt(nSections) + ' sections, ' + fmt(fnName.size) + ' functions, ' + fmt(nEnt) + ' instructions');
     add('; Strings are shown resolved: $NAME a variable or folder, $$ a literal "$"; user variables are $var_N (their names are not kept)');
+    let inFn = false;
+    try {
+    if (timed) throw LATE;
     if (m.std) {
       const base = (m.wide ? 4 + 96 : 4 + 64);
       const idir = i32(h, base + 40 + 40 + 132);
@@ -576,14 +614,14 @@ const NsisInstaller = (() => {
       if (rkey) add('InstallDirRegKey ' + rootName(rk) + ' ' + q(rkey) + ' ' + q(rval));
     }
     add('Name ' + q(-3));
-    for (let k = 0; k < pages.length && k < 4096; k++) {
+    for (let k = 0; k < pages.length; k++) {
+      if ((k & 63) === 0 && late()) throw LATE;
       const pg = pages[k];
       add((m.uninst ? 'UninstPage ' : 'Page ') + pg.kind + [pg.pre, pg.show, pg.leave].map(a => (a >= 0 && fnName.has(a) ? ' ' + fnName.get(a) : '')).join(''));
     }
     add('');
-    let inFn = false;
     for (let i = 0; i < nEnt; i++) {
-      if ((i & 255) === 0 && late()) { timed = true; break; }
+      if ((i & 63) === 0 && late()) { timed = true; break; }
       if (cut) break;
       const mk = marks.get(i);
       if (mk) { for (const s of mk) { add(''); add(s); } inFn = mk.some(s => s.startsWith('Function')); }
@@ -594,9 +632,13 @@ const NsisInstaller = (() => {
       else facts._pushes.length = 0;
       if (e[0] === 1 && inFn) { add('FunctionEnd'); inFn = false; }
     }
-    if (timed) add('; … the listing stopped here: out of time');
+    } catch (err) {
+      if (err !== LATE) throw err;
+      timed = true;
+    }
+    if (timed) lines.push('; … the listing stopped here: out of time');
     if (cut) lines.push('; … the listing stopped here: over the ' + fmt(maxChars) + ' characters Loupe writes');
-    return { text: lines.join('\n') + '\n', cut, timed, sections, pages };
+    return { text: lines.join('\n') + '\n', cut, timed };
   }
 
   // One instruction as a line. `facts` collects the calls that matter.
@@ -605,7 +647,16 @@ const NsisInstaller = (() => {
     const name = opName(w, m);
     const v = varName;
     const jmp = (t) => (t === 0 ? 'next' : t > 0 ? '@' + (t - 1) : 'var' + v(-t - 1));
-    const keep = (k, row) => { const l = facts.calls[k] || (facts.calls[k] = { n: 0, rows: [] }); l.n++; if (l.rows.length < FACT_ROWS) l.rows.push(row); };
+    // A row of the calls that matter: each value kept to VALUE_CHARS, at
+    // most FACT_ROWS a list and FACT_CHARS in all; the counts are exact.
+    const keep = (k, row) => {
+      const l = facts.calls[k] || (facts.calls[k] = { n: 0, rows: [] });
+      l.n++;
+      if (l.rows.length >= FACT_ROWS || facts.chars >= FACT_CHARS) return;
+      const r = row.map(v => (v.length > VALUE_CHARS ? v.slice(0, VALUE_CHARS) + '…' : v));
+      for (const v of r) facts.chars += v.length;
+      l.rows.push(r);
+    };
     const str = (p) => S.resolve(p, false);
     switch (name) {
       case null: return 'Invalid opcode ' + w + ' [' + [a, b, c, d, x, y].join(', ') + ']';
@@ -749,8 +800,11 @@ const NsisInstaller = (() => {
       return InnerFiles.stop(memberWhy || why, message);
     }
 
-    opts(deadline) {
-      return { budget: this.decodeBudget, deadline, maxWindow: lim('DECODE_MAX_WINDOW', 128 * 1024 * 1024), yields: true };
+    // `out`: the most a stream gives (an item's cap): its window need not
+    // be larger.
+    opts(deadline, out) {
+      const max = lim('DECODE_MAX_WINDOW', 128 * 1024 * 1024);
+      return { budget: this.decodeBudget, deadline, maxWindow: out > 0 ? Math.min(max, Math.max(4096, out)) : max, yields: true };
     }
 
     drop() {
@@ -874,7 +928,7 @@ const NsisInstaller = (() => {
         return { out: data.slice(0, n), next: off + 4 + n };
       }
       if (this.decodeBudget && this.decodeBudget.remaining <= 0) throw this.fail('limit', this.decodeBudget.reason || 'the decode budget is spent', path, 'budget');
-      const s = open(this.m.method, data, this.opts(ctl.deadline));
+      const s = open(this.m.method, data, this.opts(ctl.deadline, limit + 1));
       const parts = [];
       let n = 0;
       for (;;) {
@@ -1033,7 +1087,10 @@ const NsisInstaller = (() => {
     // load's, and its own clock.
     const hb = typeof CodecBudget !== 'undefined' ? new CodecBudget(P.NSIS_HEADER_BYTES || 16 * 1024 * 1024, { parent: c.decodeBudget || null, label: 'the NSIS header block' }) : null;
     const hdl = Date.now() + (P.NSIS_HEADER_MS || 5000);
-    const ld = loadHeader(bytes, fh, { budget: hb, deadline: hdl, maxWindow: P.DECODE_MAX_WINDOW });
+    // The header is the stream's first item: no match reaches further back
+    // than what it decodes, so its window need not be larger.
+    const hw = Math.min(P.DECODE_MAX_WINDOW || 128 * 1024 * 1024, Math.max(4096, (hlen >>> 0) + 4));
+    const ld = loadHeader(bytes, fh, { budget: hb, deadline: hdl, maxWindow: hw }, parseHeader);
     if (ld.error) {
       info.stops.push(ld.error);
       if (ld.unsupported) info.method = ld.method;
@@ -1042,12 +1099,7 @@ const NsisInstaller = (() => {
     }
     info.method = METHOD_LABEL[ld.method] || ld.method;
     info.solid = ld.solid;
-    const m = parseHeader(ld.header);
-    if (!m) {
-      info.stops.push('its header block decoded, but its tables are not where NSIS 2 or 3 puts them');
-      out.incomplete.push({ what: 'the NSIS installer\'s header was not read', why: 'its tables are not where NSIS 2 or 3 puts them (an NSIS 1 installer, or a changed one)', severity: 'medium' });
-      return out;
-    }
+    const m = ld.model;
     m.fh = fh;
     m.solid = ld.solid;
     m.method = ld.method;
@@ -1058,13 +1110,13 @@ const NsisInstaller = (() => {
     m.uninst = !!(flags & 1);
     m.target64 = m.wide;
     const sOff = m.blocks[NB.STRINGS].off, sEnd = m.blocks[NB.LANGTABLES].off;
-    m.unicode = sEnd - sOff >= 2 && ld.header[sOff] === 0 && ld.header[sOff + 1] === 0;
-    m.codes = m.unicode ? 3 : ansiCodes(ld.header, sOff, sEnd);
+    m.unicode = sEnd - sOff >= 2 && m.h[sOff] === 0 && m.h[sOff + 1] === 0;
+    m.codes = m.unicode ? 3 : ansiCodes(m.h, sOff, sEnd);
     m.lang = langTable(m);
     // A build with logging: an opcode only it has.
     const eOff = m.blocks[NB.ENTRIES].off, nEnt = m.blocks[NB.ENTRIES].num;
     const top = OPS.length + AFTER.length - (m.unicode ? 0 : 2);
-    for (let i = 0; i < nEnt; i++) if (i32(ld.header, eOff + 28 * i) === top) { m.log = true; break; }
+    for (let i = 0; i < nEnt; i++) if (i32(m.h, eOff + 28 * i) === top) { m.log = true; break; }
     info.version = m.codes === 3 ? 'NSIS 3' : 'NSIS 2';
     info.unicode = m.unicode;
     info.target64 = m.wide;
@@ -1078,25 +1130,29 @@ const NsisInstaller = (() => {
     if (info.crc && fh + total <= bytes.length && total >= 32) claim(fh + total - 4, fh + total, 'the NSIS installer\'s CRC');
 
     // The files, then the listing, under one clock.
-    const sb = { chars: 0, strings: 0 };
-    const S = strings(m, sb);
     const deadline = Date.now() + (P.NSIS_SCRIPT_MS || 5000);
-    const wk = walkScript(m, S, deadline);
+    const sb = { chars: 0, strings: 0, deadline };
+    const S = strings(m, sb);
+    // A string resolved outside the walks: nothing once the clock is out.
+    const one = (ptr) => { try { return S.resolve(ptr, false); } catch (e) { if (e === LATE) return null; throw e; } };
+    const maxEntries = lim('MAX_ENTRIES', 10000);
+    const wk = walkScript(m, S, deadline, maxEntries);
     info.stops.push(...wk.stops);
-    const facts = { calls: {}, _pushes: [] };
+    const facts = { calls: {}, _pushes: [], chars: 0 };
     // Pushes before a plug-in call are its arguments: kept as the listing
     // walks (a Push clears nothing; a call takes those since the last).
     const lst = listing(m, S, deadline, facts);
     delete facts._pushes;
+    delete facts.chars;
     info.calls = facts.calls;
     info.functions = facts.functions;
     info.pageKinds = facts.pages;
     if (m.std) {
       const base = (m.wide ? 4 + 96 : 4 + 64);
       const idir = i32(m.h, base + 40 + 40 + 132);
-      if (idir) info.installDir = S.resolve(idir, false);
+      if (idir) info.installDir = one(idir);
     }
-    info.name = S.resolve(-3, false) || null;
+    info.name = one(-3) || null;
     if (lst.cut) info.stops.push('the listing is cut at ' + fmt(lim('NSIS_SCRIPT_CHARS', 8 * 1024 * 1024)) + ' characters');
     if (lst.timed) info.stops.push('the listing stopped: out of time');
     const scriptName = m.uninst ? '[NSIS uninstaller script].nsi' : '[NSIS script].nsi';
@@ -1113,13 +1169,18 @@ const NsisInstaller = (() => {
     // item are each listed (the second read is the first's bytes again).
     const pay = new Payload(bytes, m, c);
     out.pay = pay;
-    const maxEntries = lim('MAX_ENTRIES', 10000);
-    const items = wk.files.slice().sort((a, b) => (a.data - b.data) || (a.entry - b.entry));
+    const used = wk.files.slice().sort((a, b) => (a.data - b.data) || (a.entry - b.entry));
     info.files = wk.files.filter(f => f.kind === 'file').length;
     info.duplicates = wk.dupes;
     info.uninstallers = wk.files.filter(f => f.kind === 'uninstaller').length;
-    const used = items.slice(0, maxEntries);
-    if (items.length > used.length) info.stops.push(fmt(items.length) + ' files named; the first ' + fmt(used.length) + ' in data order are listed');
+    if (wk.named > used.length) {
+      info.files += wk.named - used.length;
+      info.stops.push(fmt(wk.named) + ' files named; the first ' + fmt(used.length) + ' the script writes are listed');
+    }
+    // A file list cut short (by the cap or the clock) takes nothing out of
+    // the program's listing: the payload stays listed as it is without
+    // this reader, its files beside it.
+    const partial = wk.named > used.length || wk.timed;
     const names = InnerFiles.uniquePaths(used.map(f => memberPath(f.name)));
     // Of a payload whose items are compressed one by one: the item's
     // length word and its bytes, where they lie in the file, or null.
@@ -1212,6 +1273,7 @@ const NsisInstaller = (() => {
       for (const e of r.entries) { e.path = z.path + '/' + e.path; e.nsis = 'archive'; out.members.push(e); }
     }
     for (const e of out.members) e.source = 'nsis';
+    if (partial) out.claims.length = 0;
     return out;
   }
 
