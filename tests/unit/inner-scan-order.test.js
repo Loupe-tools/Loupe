@@ -868,3 +868,68 @@ test('a stopped scan whose file is closed keeps nothing', async () => {
   assert.equal(f.inner._restart, true);
   assert.equal(app._innerStoppedList().length, 0);
 });
+
+test('a stop sets the clock of the members that declare more than the per-file cap back: what was read is not charged twice', async () => {
+  // A's members declaring more than the cap are read last, each taking
+  // 150 ms of real time, the payload last of them; the clock for all of
+  // them is 800 ms. Undisturbed, the payload is read in time. Stopped in
+  // A's turn and resumed, A's turn is read again: charged twice, the
+  // payload would be "too large".
+  readCost.fn = (ms) => { const t = Date.now(); while (Date.now() - t < ms) { /* a slow inflate */ } };
+  const tree = () => [
+    file('A', { files: [file('note'), ...Array.from({ length: 4 }, (_, i) => file('o' + i + '.js', { over: true, slow: 150 })), file('payload.vbs', { over: true, tier: 'critical' })] }),
+    file('X'),
+  ];
+  const limits = { overCapMs: 800 };
+  try {
+    uid = 0;
+    const whole = harness();
+    const ref = await scanOf(whole, tree(), limits);
+    assert.equal(ref.f.inner.items[0].tier, 'critical');
+    let inTurn = 0;
+    for (let stopAt = 1; stopAt < whole.gates; stopAt++) {
+      uid = 0;
+      const app = harness({ aliveFor: stopAt });
+      const f = rootOf(tree());
+      await withLimits(limits, async () => {
+        const scan1 = newScan(f);
+        await app._innerScanRun(scan1);
+        assert.equal(scan1.stopped, true);
+        if (f.inner.spent.overCapMs === 0 && (app.reads.get('o0.js') || 0) > 0) inTurn++;
+        app._innerScanAlive = () => true;
+        await app._innerScanRun(newScan(f));
+      });
+      const at = 'stopped at ' + stopAt;
+      assert.equal(f.inner.items[0].tier, 'critical', at);
+      assert.equal(result(f), result(ref.f), at);
+    }
+    // Stopped in A's turn after members were read under the clock: set back.
+    assert.ok(inTurn >= 2, 'stops in the turn: ' + inTurn);
+  } finally { readCost.fn = null; }
+});
+
+test('a scan stopped at a limit in a container inside: the opened file is not fully read, as at its own level', async () => {
+  const root = [
+    file('A.zip', { files: [file('a1.txt'), file('a2.txt'), file('a3.txt')] }),
+    file('s.txt'),
+  ];
+  // The limit falls in A.zip's turn: every file of the opened file's own
+  // is analysed, and nothing above low.
+  const { f } = await scanOf(harness(), root, { files: 3 });
+  assert.deepEqual(items(f.inner), ['A.zip:low', 's.txt:low']);
+  assert.equal(f.inner.limit, 'files');
+  const v = Verdict.compute(f);
+  assert.equal(v.tier, 'low');
+  assert.deepEqual(Array.from(v.incomplete, d => d.label),
+    ['Analysis incomplete: files further inside were not analysed (the contents scan stops after 300 files)']);
+  assert.equal(LoupeReport.build({ findings: f, name: 'root', format: { id: 'zip' } }).root.analysis.status, 'incomplete');
+  // At the opened file's own level its files past the limit say so, as
+  // they did: no second entry.
+  const own = await scanOf(harness(), [file('s.txt'), file('t.txt'), file('u.txt')], { files: 2 });
+  assert.equal(own.f.inner.limit, 'files');
+  assert.deepEqual(Array.from(Verdict.compute(own.f).incomplete, d => d.label), ['Analysis incomplete: a file inside was not analysed: u.txt']);
+  // No limit: nothing.
+  const all = await scanOf(harness(), root);
+  assert.equal(all.f.inner.limit, '');
+  assert.deepEqual(Array.from(Verdict.compute(all.f).incomplete), []);
+});
