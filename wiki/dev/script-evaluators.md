@@ -118,7 +118,7 @@ A JScript run records them in a `World` (`ScriptEval.makeWorld`, whose header ha
 1. **An unknown value carries its origins** (`o`): raw, or derived once an operation computed on it (`Vm.tag`). An origin lost on the way makes no statement.
 2. **A statement needs a followed path** (`ScriptEval.statements`) from a request to what runs it, outside a function nothing calls.
 3. **Host state lives in the object's properties** under names a script cannot write (`comKey`), so arms put it back.
-4. **The report reads `_behaviour`** off the finding (`scriptRun`, `src/report-facts.js`).
+4. **The report reads it from the file:** a `script-behaviour` stub sets `findings.scriptBehaviour` (`scriptRun`, `src/report-facts.js`).
 
 ### The rewrite
 

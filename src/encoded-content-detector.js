@@ -801,6 +801,7 @@ class EncodedContentDetector {
     // The evaluators' stops and skips that no finding shows (script-eval.js).
     if (isRootScan && typeof this._scriptEvalIncomplete === 'function') {
       for (const stub of this._scriptEvalIncomplete()) findings.push(stub);
+      for (const stub of this._scriptEvalBehaviourStubs()) findings.push(stub);
     }
     for (const cand of compressedCandidates) {
       const result = await this._processCompressedCandidate(cand, rawBytes);
@@ -847,6 +848,7 @@ class EncodedContentDetector {
         findings.push(stub);
       } else {
         const notesBefore = (eb && eb.notes) ? eb.notes.length : 0;
+        const doneBefore = (eb && eb.behaviours) ? eb.behaviours.length : 0;
         const vbsCutCandidates = (typeof this._findVbsObfuscationCandidates === 'function')
           ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
           : [];
@@ -860,6 +862,7 @@ class EncodedContentDetector {
         if (!budgetSaid && budget.reason) findings.push(budgetStub());
         if (typeof this._scriptEvalIncomplete === 'function') {
           for (const stub of this._scriptEvalIncomplete().slice(notesBefore)) findings.push(stub);
+          for (const stub of this._scriptEvalBehaviourStubs(doneBefore)) findings.push(stub);
         }
       }
     }
@@ -922,8 +925,9 @@ class EncodedContentDetector {
     for (const f of findings) {
       if (!f || typeof f !== 'object') continue;
       // Always retain the secondary-scan diagnostic stub, and the script
-      // evaluators' notes of what they did not finish.
-      if (f.encoding === 'finder-budget' || f._incomplete) {
+      // evaluators' notes of what they did not finish and of what a
+      // script does.
+      if (f.encoding === 'finder-budget' || f._incomplete || f._behaviour) {
         kept.push(f);
         continue;
       }

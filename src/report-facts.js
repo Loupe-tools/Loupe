@@ -937,8 +937,8 @@ const ReportFacts = (() => {
   }
 
   // What a script evaluator followed a script doing
-  // (src/decoders/script-eval.js, `_scriptEvalBehaviour`), from the
-  // evaluator findings among the decoded layers (the first few): the calls
+  // (src/decoders/script-eval.js, `_scriptEvalBehaviour`), which the
+  // analysis keeps on `findings.scriptBehaviour` (the first few): the calls
   // that reach outside it (Behaviour), what it would need from outside and
   // where that went (Next stage), and how far the evaluation went
   // (Evaluation). Arguments, asks and paths are the script's text as
@@ -961,17 +961,7 @@ const ReportFacts = (() => {
     return u.uncalled ? t + ' (in a function nothing calls)' : t;
   }
   function scriptRun(out, f) {
-    const found = [];
-    let seen = 0;
-    const walk = (list, depth) => {
-      for (const ef of arr(list)) {
-        if (!ef || typeof ef !== 'object' || ++seen > 512 || found.length >= 4) return;
-        const b = ef._behaviour;
-        if (b && typeof b === 'object' && (arr(b.effects).length || arr(b.needs).length)) found.push(b);
-        if (depth < 8) walk(ef.innerFindings, depth + 1);
-      }
-    };
-    walk(f.encodedContent, 0);
+    const found = arr(f.scriptBehaviour).filter(b => b && typeof b === 'object' && (arr(b.effects).length || arr(b.needs).length)).slice(0, 4);
     found.forEach((b, i) => {
       const sfx = i ? '.' + (i + 1) : '';
       const ttl = i ? ' (' + (i + 1) + ')' : '';

@@ -847,6 +847,14 @@ extendApp({
       analysisIncomplete(this.findings, ef._incomplete.what, ef._incomplete.why, 'info');
       return;
     }
+    // What a script evaluator followed a script doing (a stub,
+    // `_detectionOnly`): kept on the file for the report's facts
+    // (report-facts.js, `scriptRun`).
+    if (ef && ef._behaviour && this.findings) {
+      const list = Array.isArray(this.findings.scriptBehaviour) ? this.findings.scriptBehaviour : (this.findings.scriptBehaviour = []);
+      if (list.length < 8) list.push(ef._behaviour);
+      return;
+    }
     if (!ef || !Array.isArray(ef.iocs) || ef.iocs.length === 0) return;
     const _SEV_RANK = { info: 1, low: 1, medium: 2, high: 3, critical: 4 };
     const _DETECTION_TYPES = new Set([IOC.PATTERN, IOC.YARA, IOC.INFO]);

@@ -1220,12 +1220,21 @@ const ScriptEval = (() => {
       let k = '';
       for (const p of pieces || []) {
         if (typeof p === 'string') { k += p.toLowerCase().replace(/\//g, '\\'); continue; }
-        const os = p.o || [];
-        if (os.length !== 1 || !os[0].raw) return null;
-        k += '\u0000' + os[0].id + '\u0000';
+        const id = this.idKey(p);
+        if (id === null) return null;
+        k += id;
       }
       this.b.work(k.length);
       return k.length > 4 * ARG_CHARS ? null : k;
+    }
+
+    // A part not known as a key: where it came from when that is one
+    // thing (an environment variable), else which value it is (`id`, the
+    // evaluator's: the same value read twice).
+    idKey(p) {
+      const os = p.o || [];
+      if (os.length === 1 && os[0].raw) return '\u0000' + os[0].id + '\u0000';
+      return p.id ? '\u0000#' + p.id + '\u0000' : null;
     }
 
     // Origins anywhere in the pieces.
@@ -1319,7 +1328,7 @@ const ScriptEval = (() => {
       if (k === null) {
         // (The known text before what is not known: a path there.)
         let pre = '';
-        for (const p of pieces || []) { if (typeof p !== 'string') { if (p.o && p.o.length === 1 && p.o[0].raw) pre += '\u0000' + p.o[0].id + '\u0000'; else break; } else pre += p.toLowerCase().replace(/\//g, '\\'); }
+        for (const p of pieces || []) { if (typeof p !== 'string') { const id = this.idKey(p); if (id === null) break; pre += id; } else pre += p.toLowerCase().replace(/\//g, '\\'); }
         this.ranIn(pre, sink, ei, when);
       } else this.ranIn(k, sink, ei, when);
       return ei;
@@ -1674,6 +1683,10 @@ Object.assign(EncodedContentDetector.prototype, {
     // (`statements`). Said whatever the script hides: a dropper written
     // in plain text says it too.
     const said = ScriptEval.statements(cand);
+    // What it does is said whether or not the evaluation makes a finding
+    // (`_scriptEvalBehaviour`): a script whose next stage is in plain
+    // text still says what it runs.
+    this._scriptEvalKeepBehaviour(cand, said);
     const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info') || said.length > 0;
     const tableOnly = !revealed && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
     if (!revealed && !tableOnly) { this._scriptEvalStopNote(cand); return null; }
@@ -1785,7 +1798,6 @@ Object.assign(EncodedContentDetector.prototype, {
       iocs.push({ type: IOC.PATTERN, url: 'Download and run: ' + st.text, severity: 'high' });
       if (severity !== 'critical') severity = 'high';
     }
-    const behaviour = this._scriptEvalBehaviour(cand, said);
     const technique = langName + ' deobfuscation';
     return {
       type: 'encoded-content',
@@ -1813,8 +1825,33 @@ Object.assign(EncodedContentDetector.prototype, {
       _deobfuscatedText: text,
       _obfuscatedText: cand.raw,
       _scriptEval: cand.lang,
-      _behaviour: behaviour,
     };
+  },
+
+  // A run's behaviour, kept on the file's budget for the root scan to
+  // hand on (`_scriptEvalBehaviourStubs`), when it says something: a call
+  // on the script's way or in a branch (not only in functions nothing
+  // calls, a library's), or a statement. At most 8 a file.
+  _scriptEvalKeepBehaviour(cand, said) {
+    const effects = cand.effects || [];
+    if (!said.length && !effects.some(e => e.when !== 'uncalled')) return;
+    const eb = this._scriptEvalBudget();
+    const list = eb.behaviours || (eb.behaviours = []);
+    if (list.length < 8) list.push(this._scriptEvalBehaviour(cand, said));
+  },
+
+  // The root scan's stubs for them (`from`: those kept since), which the
+  // analysis records on the file (`findings.scriptBehaviour`,
+  // App._mergeEncodedFindingIocs) for the report (report-facts.js,
+  // `scriptRun`).
+  _scriptEvalBehaviourStubs(from) {
+    const fb = this._finderBudget;
+    const list = (fb && fb.scriptEval && fb.scriptEval.behaviours) || [];
+    return list.slice(from || 0).map(b => ({
+      type: 'encoded-content', severity: 'info', encoding: 'script-behaviour', offset: 0, length: 0, decodedSize: 0, decodedBytes: null,
+      chain: ['script-behaviour'], classification: { type: null, ext: null }, entropy: 0, hint: '', iocs: [], innerFindings: [],
+      autoDecoded: false, canLoad: false, snippet: '', _detectionOnly: true, _behaviour: b,
+    }));
   },
 
   // What the report says of an evaluation (report-facts.js, `scriptRun`):
