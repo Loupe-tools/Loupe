@@ -80,7 +80,9 @@ const fuzz = defineFuzzTarget({
     const t0 = Date.now();
     const r = NsisInstaller.read(pay, hit, { findings, archiveBudget: new ArchiveBudget(), decodeBudget: new CodecBudget() });
     if (r.script) {
-      const text = r.script.read();
+      // Its read first reads where the payload's data ends (the check).
+      const text = await r.script.read();
+      if (!(text instanceof Uint8Array)) throw new Error('invariant: the script read gave ' + typeof text);
       if (text.length > PARSER_LIMITS.NSIS_SCRIPT_CHARS * 3 + 4096) throw new Error('invariant: the listing is ' + text.length + ' bytes');
     }
     const got = new Map();
