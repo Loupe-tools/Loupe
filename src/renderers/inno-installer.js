@@ -952,7 +952,7 @@ const InnoInstaller = (() => {
           if (!factsFull && res.strings.length < maxStr) {
             const v = cutText(b, [at, n], wide, VALUE_CHARS);
             if (!seen.has(v)) { seen.add(v); fact(res.strings, v); }
-          }
+          } else res.stringsCut = true;
         };
         const operand = () => {
           if (q2 + 5 > end) throw SHORT;
@@ -1017,7 +1017,7 @@ const InnoInstaller = (() => {
       stop(why, false);
       lines.add('; the listing of the script stops here: ' + why + '; ' + fmt(res.notListed.functions) + ' of its ' + fmt(res.functions) + ' functions are not listed whole', true);
     }
-    res.stringsCut = factsFull || res.nStrings > res.strings.length;
+    res.stringsCut = !!res.stringsCut || factsFull;
     return finish();
   }
   // [s, e) ranges: what of [0, n) none covers.
@@ -1734,7 +1734,7 @@ const InnoInstaller = (() => {
       info.code = {
         bytes: setup.code.length, build: code.build, ok: code.ok, error: code.error, functions: code.functions,
         exported: code.exported, imports: code.imports, nImports: code.nImports,
-        strings: code.strings, nStrings: code.nStrings, stringsCut: !!code.stringsCut, timed: code.timed, full: code.full,
+        strings: code.strings, nStrings: code.strings.length, uses: code.nStrings, stringsCut: !!code.stringsCut, timed: code.timed, full: code.full,
         bits64: wide64, whole, notListed: whole ? null : code.notListed, stops: code.stops.slice(),
       };
       if (!whole) {

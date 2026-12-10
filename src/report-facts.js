@@ -614,7 +614,7 @@ const ReportFacts = (() => {
       if (arr(code.imports).length) out.table('inno.imports', 'Inno Setup: functions its Pascal script imports', ['Function', 'DLL'], arr(code.imports).map(x => [str(x[2]), str(x[1]) || null]), { keys: 'file' });
       if (arr(code.exported).length) out.list('inno.functions', 'Inno Setup: functions its Pascal script names', arr(code.exported).map(String), { keys: 'file' });
       if (arr(code.strings).length) out.list('inno.strings', 'Inno Setup: strings in its Pascal script', arr(code.strings).map(String), { keys: 'file' });
-      if (code.nStrings > arr(code.strings).length) out.list('inno.strings.more', 'Inno Setup: strings in its Pascal script, not kept', [(code.nStrings - arr(code.strings).length) + ' more (the listing file inside it has them)']);
+      if (code.stringsCut) out.list('inno.strings.more', 'Inno Setup: strings in its Pascal script, not kept', ['more than these (the listing file inside it has them all)']);
     }
   }
 

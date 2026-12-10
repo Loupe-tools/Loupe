@@ -105,7 +105,7 @@ const InnoView = (() => {
         box.appendChild(note(code.exported.join(', ')));
       }
       if (code.strings && code.strings.length) {
-        box.appendChild(sub('Strings in its Pascal script (' + fmt(code.nStrings) + (code.nStrings > code.strings.length ? ', the first ' + fmt(code.strings.length) + ' shown' : '') + ')'));
+        box.appendChild(sub('Strings in its Pascal script (' + fmt(code.nStrings) + (code.stringsCut ? ' and more: the first shown, the listing has them all' : '') + ')'));
         box.appendChild(r._buildTable(['String'], code.strings.map(s => [s])));
       }
     }
