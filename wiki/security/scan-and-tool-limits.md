@@ -32,7 +32,7 @@ These bound one contents scan, containers inside containers included.
 - Once `INNER_OVER_CAP_MS` is spent, the rest of them are too large to analyse here.
 - A file with the same bytes as a file it is inside is not analysed again, so an archive that holds itself ends at its first copy.
 - A container's files are read in its turn and wait as copies within the scan's 192 MiB. The container's own parsed state is let go before the next file is analysed.
-- A scan stopped by a drill-down or a hidden workspace view keeps its waiting files only within `INNER_STOPPED_WAIT_BYTES`. A scan that would need more starts again when its file is shown.
+- A scan stopped by a drill-down or a hidden workspace view keeps its waiting files only within `INNER_STOPPED_WAIT_BYTES`. A scan that would need more starts again when its file is shown, after giving back what its first run took from the load's budgets.
 - The program an installer installs (an MSI's embedded cabinet, a PKG's `Payload`) is listed, and not analysed here.
 
 ## Report

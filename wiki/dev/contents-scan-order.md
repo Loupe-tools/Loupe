@@ -47,7 +47,10 @@ What waits is bytes, never a listing. In a nested container's turn its members a
 
 - A newer stop that fits takes the room from the scans stopped longest ago.
 - A scan that kept its copies resumes from them. The file whose turn the stop cut short is analysed again, with the counts, budgets and over-cap clock set back.
+- That file's read is given back to the load's budgets too, and its reader lets go of what the read left it, so reading it again is charged the decoding it does, never less.
 - A scan marked to start again runs as a fresh scan from its container's listing when it is next started (`_innerScanAgain`). Its old rows are cleared when its view is painted, and new ones are painted as it makes them.
+- Before it starts, what the thrown-away run's reads charged to the load's budgets is given back: the archive budget's bytes and entries, the decode budget and the clock it keeps (`InnerFiles.account`). It reads under the budgets an undisturbed scan has, however often it starts again.
+- Each read is counted through a lane of the budget (`lane()`), which counts only what the budget took. Nothing another run, a drill-down's own scan or another load charged is given back, nor anything charged before a reset.
 - Either way, a file left and come back to ends with the result of an undisturbed scan.
 - A stopped run still finishing a file starts no worker job, and a new run of the same scan waits for it (`InnerScan.RUNS`).
 
