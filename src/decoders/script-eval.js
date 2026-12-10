@@ -1290,6 +1290,17 @@ const ScriptEval = (() => {
     }
   }
 
+  // `*` and `?` in `pat` as Windows matches a name (no `\\` in either):
+  // the last `*` is moved on, never more than the name's length for each.
+  function globMatch(pat, name) {
+    let p = 0, n = 0, star = -1, mark = 0;
+    while (n < name.length) {
+      if (p < pat.length && (pat[p] === '?' || pat[p] === name[n])) { p++; n++; } else if (p < pat.length && pat[p] === '*') { star = p++; mark = n; } else if (star >= 0) { p = star + 1; n = ++mark; } else return false;
+    }
+    while (p < pat.length && pat[p] === '*') p++;
+    return p === pat.length;
+  }
+
   class World {
     constructor(budget) {
       this.b = budget;
@@ -1508,7 +1519,9 @@ const ScriptEval = (() => {
           if (out.length && !(out.length === 1 && (out[0] === '' || /^[a-z]:$/.test(out[0])))) out.pop();
           continue;
         }
-        if (i < segs.length - 1 || s.length) s = s.replace(/[. ]+$/, '');
+        let e = s.length;
+        while (e > 0 && (s.charCodeAt(e - 1) === 46 || s.charCodeAt(e - 1) === 32)) e--;
+        s = s.slice(0, e);
         out.push(s);
       }
       return pre + out.join('\\');
@@ -1654,15 +1667,16 @@ const ScriptEval = (() => {
       }
       if (k === null) { for (const fk of Array.from(this.fs.keys())) { const g = this.fs.get(fk); if (g) this.fs.may(fk, g.includes(null) ? g : g.concat([null])); } return; }
       if (!/[*?]/.test(k)) { const g = this.fs.get(k); if (!g || !g.every(x => x === undefined)) this.fs.set(k, null); return; }
-      // (A wildcard: the names it matches, in the folder it names.)
+      // (A wildcard: the names it matches, in the folder it names; one too
+      // long to match may be any.)
       const at = k.lastIndexOf('\\');
       const dir = k.slice(0, at + 1), pat = k.slice(at + 1);
-      let re = '^';
-      for (const ch of pat) re += ch === '*' ? '[^\\\\]*' : ch === '?' ? '[^\\\\]' : ch.replace(/[\\^$.|+()[\]{}]/g, '\\$&');
-      const m = new RegExp(re + '$'); /* safeRegex: builtin */
       for (const fk of Array.from(this.fs.keys())) {
-        this.b.work(fk.length);
-        if (fk.startsWith(dir) && !fk.slice(dir.length).includes('\\') && m.test(fk.slice(dir.length))) this.fs.set(fk, null);
+        if (!fk.startsWith(dir) || fk.slice(dir.length).includes('\\')) continue;
+        const name = fk.slice(dir.length);
+        if (name.length > 512 || pat.length > 256) { const g = this.fs.get(fk); if (g) this.fs.may(fk, g.includes(null) ? g : g.concat([null])); continue; }
+        this.b.work(name.length * (1 + (pat.split('*').length - 1)) + pat.length);
+        if (globMatch(pat, name)) this.fs.set(fk, null);
       }
     }
 

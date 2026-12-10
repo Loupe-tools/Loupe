@@ -582,3 +582,18 @@ test('launch: a program that is one of a few paths, each naming the same program
   // Two programs: which one is not known, nor whether it runs the file.
   assert.deepEqual(run(src.replace(/SysWOW64(\\+)rundll32/, 'SysWOW64$1notepad')).said, []);
 });
+
+test('hostile: long command lines, wildcards and versioned names take time in proportion', () => {
+  const t0 = Date.now();
+  // A command line of quotes, `&` and words read by `launch`.
+  const line = 'cmd /c ' + '"a" & b | '.repeat(100000);
+  const spans = SE.launch([line]);
+  assert.ok(spans.length < 400, String(spans.length));
+  // A wildcard of stars against long names.
+  const many = "var f = new ActiveXObject('Scripting.FileSystemObject'); var n = new Array(500).join('a'); for (var i = 0; i < 200; i++) { var t = f.CreateTextFile('C:\\\\t\\\\' + n + i, true); t.Close(); } f.DeleteFile('C:\\\\t\\\\' + new Array(200).join('*a') + 'b');";
+  const { r } = run(many);
+  assert.ok(r.effects.length > 0);
+  // A ProgID with a long tail of versions.
+  run("var o = new ActiveXObject('WScript.Shell' + new Array(20000).join('.0')); o.Run('x');");
+  assert.ok(Date.now() - t0 < 4000, String(Date.now() - t0));
+});

@@ -95,15 +95,18 @@ What a JScript evaluation records of the calls that reach outside the script, pe
 
 | Constant | Value | What it bounds |
 |---|---|---|
-| `EFFECTS_MAX` | 128 | Calls listed; the rest are counted |
-| `NEEDS_MAX` | 64 | Values needed from outside; the rest are counted |
-| `FILES_MAX` | 256 | Files the script writes that are followed to what runs them |
+| `EFFECTS_MAX` | 64 of each kind | Calls listed of one kind (requests, commands, file writes, …); the rest are counted |
+| `NEEDS_MAX` | 64 of each kind | Values needed from outside of one kind; the rest are counted and stand together as one, "an answer that is not listed" |
+| `REFS_MAX` | 1,024 of each kind | Random names and file paths followed by identity |
+| `FILES_MAX` | 256, and 256 more | Files the script writes of its own text, and files that hold a value from outside |
+| `FILE_TEXT` | 4 MiB | What the files a script writes hold, in all, charged to its memory |
 | `ARG_CHARS` | 2,048 | Characters of one argument shown, cut with `…` |
-| `TEXT_ROOM` | 256 Ki characters | All arguments of a run together; past it each is cut to 64 |
+| `TEXT_ROOM` | 128 Ki characters of each kind | All texts of one kind of call or need; past it each new one is cut to 64 |
 | `ORIGINS_MAX` | 8 | Sources one unknown value is followed back to |
 | `STATEMENTS_MAX` | 4 | **Download and run** findings from one run |
 
 - Every record charges the evaluation's steps.
+- A cap never silences a flow it followed: past one, the request or file still stands for what it is, the **Evaluation** facts give the counts, and a note says the list is cut.
 - A file the script reads back is its own text only when the file is the one analysed, not a decoded layer, and is plain ASCII.
 
 ## Loops

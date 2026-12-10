@@ -113,12 +113,13 @@ The evaluators follow code whose path depends on values they do not know. An arm
 
 ### Effects and needs
 
-A JScript run records them in a `World` (`ScriptEval.makeWorld`, whose header has the shapes); the candidate carries `effects` and `needs`.
+A JScript run records them in a `World` (`ScriptEval.makeWorld`, whose header has the shapes and the caps).
 
-1. **An unknown value carries its origins** (`o`): raw, or derived once an operation computed on it (`Vm.tag`). An origin lost on the way makes no statement.
-2. **A statement needs a followed path** (`ScriptEval.statements`) from a request to what runs it, outside a function nothing calls.
-3. **Host state lives in the object's properties** under names a script cannot write (`comKey`), so arms put it back.
-4. **The report reads it from the file:** a `script-behaviour` stub sets `findings.scriptBehaviour` (`scriptRun`, `src/report-facts.js`).
+1. **An unknown value carries its origins** (`o`), each with how it holds it: itself, decoded, computed through what was not followed, or only depending on it (`q`).
+2. **A statement comes from content followed to what runs it** (`ScriptEval.statements`); only possible, it says "may" (`Vm.effOpt`).
+3. **A command line is read once** (`ScriptEval.launch`): its program, an interpreter's code, the file a program starts.
+4. **Host state, the files written too, lives in objects' properties** a script cannot write (`comKey`, `Vm.filesFs`), so arms and `try` blocks put it back.
+5. **The report reads it from the file:** a `script-behaviour` stub sets `findings.scriptBehaviour` (`scriptRun`, `src/report-facts.js`).
 
 ### The rewrite
 

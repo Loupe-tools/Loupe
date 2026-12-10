@@ -5123,7 +5123,9 @@ const JsEval = (() => {
       const n = o.name;
       let k = n;
       if (/^(?:activexobject|getobject):/.test(n)) {
-        const id = n.slice(n.indexOf(':') + 1).replace(/(?:\.\d+)+$/, '');
+        let id = n.slice(n.indexOf(':') + 1);
+        // (A version after it: `.1`, `.6.0`.)
+        while (id.length <= 256) { const i = id.lastIndexOf('.'); if (i < 0 || i === id.length - 1 || !/^\d{1,4}$/.test(id.slice(i + 1))) break; id = id.slice(0, i); }
         if (/^(?:msxml2\.(?:server)?xmlhttp|microsoft\.xmlhttp|winhttp\.winhttprequest)$/.test(id)) k = 'xhr';
         else if (id === 'adodb.stream') k = 'stream';
         else if (id === 'wscript.shell') k = 'shell';
