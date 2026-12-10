@@ -592,7 +592,7 @@ const ReportFacts = (() => {
       ['DLLs Setup loads', arr(n.dlls).length ? arr(n.dlls).map(d => d.path + ' (' + d.size + ' bytes)').join(', ') : null],
       ['[Files] entries', n.files === undefined ? null : n.files],
       ['Files inside', n.id ? files : null],
-      ['Setup data files inside', arr(n.data).length ? arr(n.data).map(d => d.path + ' (' + d.size + ' bytes)').join(', ') : null],
+      ['Setup data files inside', arr(n.data).length || null],
       ['[Files] entries with no data in it', n.external || null],
       ['Pascal script', code ? code.bytes + ' bytes' + (code.ok ? ', ' + code.functions + ' functions, ' + code.nImports + ' imported, ' + code.nStrings + ' strings' : ': ' + str(code.error))
         + (code.notListed ? '; not listed: ' + (code.ok ? code.notListed.functions + ' functions, ' : '') + code.notListed.bytes + ' bytes (its compiled bytes are a file inside it)' : '') : null],
@@ -600,6 +600,7 @@ const ReportFacts = (() => {
       ['Not read', arr(n.stops).length ? join(n.stops, '; ') : null],
       ['Listing', n.scriptChars ? n.scriptChars + ' characters (the listing file inside it' + (n.scriptFile ? ': its first ' + n.scriptFile.bytes + ' of ' + n.scriptFile.of + ' bytes, what the contents scan analyses of a text file' : '') + ')' : null],
     ]);
+    if (arr(n.data).length) out.table('inno.data', 'Inno Setup: texts, messages and images its setup data carries (files inside it)', ['File', 'Size', 'What'], arr(n.data).map(d => [str(d.path), d.size, str(d.what)]), { keys: 'file' });
     const e = n.entries || {};
     for (const [k, title, cols] of INNO_ENTRIES) {
       const l = e[k];

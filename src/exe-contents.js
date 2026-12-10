@@ -1833,7 +1833,7 @@ const ExeContents = (() => {
         const run = n && n.entries && n.entries.run;
         if (run && run.rows.length) {
           const short = (t) => (t.length > 200 ? t.slice(0, 200) + '…' : t);
-          const line = run.rows.slice(0, 4).map(r => short(r.Name || '') + (r.Parameters ? ' ' + short(r.Parameters) : '')).join('; ') + (run.n > 4 ? '; and ' + (run.n - 4) + ' more (see the facts)' : '');
+          const line = run.rows.slice(0, 4).map(r => (r._notKept ? '(not kept: see the listing)' : short(r.Name || '') + (r.Parameters ? ' ' + short(r.Parameters) : ''))).join('; ') + (run.n > 4 ? '; and ' + (run.n - 4) + ' more (see the facts)' : '');
           x.info = [['[Run] entries', line]].concat(x.info).slice(0, 8);
         }
       }

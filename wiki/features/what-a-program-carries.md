@@ -33,7 +33,7 @@ flowchart LR
 | **Packer files**: what a packer or runtime added | PE; packed Python also ELF and Mach-O | The files of a .NET program, a packed Python program or a compiled AutoIt script: see [their page](dotnet-python-autoit-go.md) |
 | **Self-extractor archive**: the 7z archive and configuration block a 7-Zip self-extracting program carries | PE, ELF | Every file of the archive, and the configuration block as a text file |
 | **NSIS installer**: the script and the files an NSIS installer holds | PE | Every file its script writes, the uninstaller it writes, and the script as a text file |
-| **Inno Setup installer**: the setup data, Pascal script and files an Inno Setup installer holds | PE | Every file its setup data installs, the Setup program it runs, the DLLs Setup loads, and a listing as a text file |
+| **Inno Setup installer**: the setup data, Pascal script and files an Inno Setup installer holds | PE | Every file it installs, the Setup program, the DLLs Setup loads, its wizard images, licence and message texts, and a listing as a text file |
 
 Bytes a packer's reader did not read are not lost: they are listed like any other bytes in the overlay or a resource.
 
@@ -57,6 +57,8 @@ Bytes a packer's reader did not read are not lost: they are listed like any othe
 - **Bytes of an NSIS payload no decoder reads**, or bytes appended after it, are listed and rated like any other bytes past the program.
 - **An Inno Setup installer's** files are in the **📦 Files inside** card, under the destination each `[Files]` entry names. Inno Setup 5.4.2 to 7.1 are read; an older or unknown release is named, not read.
 - **The 💿 Inno Setup installer card** lists its `[Run]`, `[Registry]`, `[Icons]` and other entries with their conditions as written, and its Pascal script's imported functions and strings. None of it says what would run.
+- **The Inno Setup listing** puts what the installer runs and changes first: `[Setup]`, `[Run]`, `[Registry]`, `[Icons]` and the Pascal script, then `[Files]` and the other long lists.
+- **An Inno Setup script that does not list whole**, such as a function with bytes Loupe cannot read, is also a file inside as its compiled bytes.
 - **An Inno Setup id several releases write** is read as the release its Setup program names. Otherwise the card says the reading is a guess, and the verdict is at least medium.
 - **The resource table** of a PE keeps its own click-to-open rows.
 - **The report** names every file under the program, where it came from, and what was not listed.
@@ -72,6 +74,7 @@ A file's path says where its bytes came from:
 | `[7z SFX configuration].txt` | A 7-Zip self-extractor's configuration block (the archive's files keep their own paths) |
 | `$INSTDIR/app.exe`, `[NSIS script].nsi` | A file an NSIS installer writes, by the path in its script; the installer's script |
 | `{app}/app.exe`, `[Inno Setup script].iss` | A file an Inno Setup installer installs, by its destination; the listing of its setup data and script |
+| `[Inno Setup licence].rtf`, `[Inno Setup wizard image 1].bmp` | A text, image or language's messages an Inno Setup installer's setup data carries; the extension says what its bytes are |
 
 - A file is analysed by its bytes. A resource's name never decides how.
 - An archive opens as an archive: a cabinet in `[resource] RCDATA/CABINET` shows the files it holds.

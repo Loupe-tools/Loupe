@@ -36,6 +36,7 @@ How much the row weighs depends on the cause.
 - An NSIS header or file that does not read, or payload bytes no file the script names is read from.
 - NSIS strings read by a guess, where the installer's stub does not say how it reads them.
 - Inno Setup setup data or a file that does not read, a failed checksum, or a layout chosen by a guess.
+- Inno Setup chunk bytes that no file names, files that disagree about the chunk they are in, or a Pascal script whose code does not read whole.
 
 **Noted, verdict unchanged (info):**
 
@@ -44,6 +45,8 @@ How much the row weighs depends on the cause.
 - A RAR 5 cap on blocks or files.
 - An NSIS cap, clock or budget that stops its header, its script or its files.
 - Data in an NSIS solid stream that no instruction of its script reads, or a whole stream no listed file is read from (by its packed size).
+- A script listing longer than the background analysis reads of a text (NSIS and Inno Setup).
+- An Inno Setup cap, clock or budget that stops its entries, its script's listing or its files.
 
 Either way, the verdict, the Summary and the report list what was not read.
 
@@ -191,7 +194,12 @@ The setup data is decoded at once; a chunk of files, once, when a file is asked 
 | `INNO_SETUP_BYTES` | 32 MiB | The setup data decoded |
 | `INNO_SETUP_MS` | 5 s | Decoding and reading it |
 | `INNO_SCRIPT_MS` | 2 s | Listing the Pascal scripts of the opened file and every installer inside it |
-| `INNO_SCRIPT_CHARS` | 8,388,608 characters | One listing kept |
+| `INNO_SCRIPT_CHARS` | 8,388,608 characters | The listing and facts one Pascal script keeps |
+| `INNO_ENTRY_CHARS` | 1,048,576 characters | What one kind of entry keeps: `[Files]` four times this, minor kinds a quarter |
 
 - At most `MAX_ENTRIES` files are listed.
+- Each kind of entry has its own allowance, so cheap entries of one kind cannot crowd out `[Run]` or `[Registry]`.
+- An entry or a script past its allowance is not listed, and a row says how many were left out.
+- Values are whole in the listing; the card and the facts cut a long one and give its length.
+- An installer keeps one chunk's decoder at a time.
 
