@@ -1192,13 +1192,30 @@ const ScriptEval = (() => {
       command(cur, 0, out, 'cmd /c', depth + 1);
     }
   }
+  // A program's name (`rundll32`): of its word when it is known, or of
+  // each string it may be (`alts`, one word each) when they all name it.
+  function progName(w) {
+    const nm = (t) => t.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|com)$/, '');
+    const t = known(w);
+    if (t !== null) return nm(t);
+    if (w.p.length !== 1 || !w.p[0].alts) return null;
+    let name = null;
+    for (const a of w.p[0].alts) {
+      const ws = words(a, false);
+      const l = ws.length === 1 ? ws[0].p[ws[0].p.length - 1] : null;
+      if (typeof l !== 'string') return null;
+      const n = nm(l);
+      if (name !== null && n !== name) return null;
+      name = n;
+    }
+    return name;
+  }
   function command(ws, from, out, by, depth) {
     if (depth > 8 || from >= ws.length) return;
     const w = ws[from];
     out.push({ role: 'program', p: w.p, by });
-    const t = known(w);
-    if (t === null) return;
-    const name = t.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|com)$/, '');
+    const name = progName(w);
+    if (name === null) return;
     const arg = (k) => known(ws[k]);
     const code = (k, nm) => { if (k < ws.length) out.push({ role: 'code', p: rest(ws, k), by: nm }); };
     const file = (k, nm) => { if (k < ws.length && !ws[k].op) out.push({ role: 'file', p: ws[k].p, by: nm }); };
@@ -1452,9 +1469,9 @@ const ScriptEval = (() => {
 
     label(p) {
       const os = p.o || [];
-      // (The value itself, not one computed from it, is written by its
-      // name.)
-      const id = os.length === 1 && os[0].raw ? os[0] : null;
+      // (The value itself, not one computed from it nor one that may be
+      // it, is written by its name.)
+      const id = os.length === 1 && os[0].raw && !os[0].may ? os[0] : null;
       if (id && id.kind === 'need' && id.need && id.need.kind === 'env') return id.label;
       if (id && id.label && (id.kind === 'ref' || id.kind === 'self' || id.kind === 'folder' || id.kind === 'random')) return '[' + id.label + ']';
       if (p.el && p.el.length) return '[one of: ' + Array.from(new Set(p.el)).join(', ') + ']';
@@ -1502,7 +1519,7 @@ const ScriptEval = (() => {
     // evaluator's: the same value read twice).
     idKey(p) {
       const os = p.o || [];
-      if (os.length === 1 && os[0].raw) return '\u0000' + os[0].id + '\u0000';
+      if (os.length === 1 && os[0].raw && !os[0].may) return '\u0000' + os[0].id + '\u0000';
       return p.id ? '\u0000#' + p.id + '\u0000' : null;
     }
 

@@ -63,6 +63,7 @@ const JsEval = (() => {
     // (A lost object written back is still that object: what is put in
     // it goes to it, `Vm.intoLost`.)
     if (v.was) u.of = v.of || v;
+    if (v.alts) u.alts = v.alts;
     return u;
   };
   // Two lists of origins the same (`Vm.tag`)?
@@ -2232,7 +2233,15 @@ const JsEval = (() => {
       // (Past what can be listed: not known, and, when one of them may be
       // a property that is missing, said so, `miss`. Where any of them
       // came from, it came from: `tag`.)
-      const none = () => this.tag(vals.some(v => v === MISSING || maybeMissing(v)) ? { t: 'unk', node: LOST, miss: true } : unk(LOST), this.joinO(vals, loose));
+      const none = () => {
+        const u = this.tag(vals.some(v => v === MISSING || maybeMissing(v)) ? { t: 'unk', node: LOST, miss: true } : unk(LOST), this.joinO(vals, loose));
+        // (Strings known in part a branch's arms left, a few: what each
+        // may be, for what reads a command line, `alts`.)
+        if (!loose && vals.length <= MAY_MAX && vals.every(v => typeof v === 'string' || isT(v, 'part')) && vals.some(v => isT(v, 'part')) && !u.was) {
+          if (u === unk(LOST) || !Object.isFrozen(u)) u.alts = vals.slice();
+        }
+        return u;
+      };
       for (const v of vals) {
         const m = mayVals(v);
         if (!m) return none();
@@ -5136,8 +5145,16 @@ const JsEval = (() => {
     // in place): arms that leave different ones leave one of them
     // (`join`), which `hgAll` lists. A stream's bytes are counted where
     // they are kept.
+    // (In a `try` block, value by value, as a script's property is:
+    // where the block threw, the state is one of those it held,
+    // `catchState`.)
     hs(o, k, v) {
-      this.touch(o);
+      if (this.writes && this.writes.vals) {
+        const old = o.p.has(k) ? o.p.get(k) : MISSING;
+        this.keyed = true;
+        try { this.touch(o); } finally { this.keyed = false; }
+        this.wroteKey(o, k, old, v);
+      } else this.touch(o);
       if (!o.p.has(k)) this.slots(4);
       const old = o.p.get(k);
       this.grow(old && old.st && old.b ? old.b : old, v && v.st && v.b ? v.b : v);
@@ -5196,9 +5213,14 @@ const JsEval = (() => {
       if (isT(v, 'host') && v.p.has(H_VALUE)) return this.pieces(v.p.get(H_VALUE));
       if (isT(v, 'part')) {
         this.b.work(v.p.length);
-        return v.p.map(x => (typeof x === 'string' ? (x.length > W ? x.slice(0, W) : x) : { o: x.o || null, el: x.el || null, id: this.idOf(x.u || x) }));
+        return v.p.map(x => (typeof x === 'string' ? (x.length > W ? x.slice(0, W) : x) : x.u && x.u.alts ? { o: x.o || null, el: x.el || null, id: this.idOf(x.u), alts: x.u.alts.map(a => this.pieces(a)) } : { o: x.o || null, el: x.el || null, id: this.idOf(x.u || x) }));
       }
-      if (isUnk(v)) return [{ o: v.num ? this.world.depend(v.o) : v.o || null, el: v.el || (v.may && v.may.length && v.may.every(x => typeof x === 'string' && x.length <= 256) ? v.may : null), id: this.idOf(v) }];
+      if (isUnk(v)) {
+        const p = { o: v.num ? this.world.depend(v.o) : v.o || null, el: v.el || (v.may && v.may.length && v.may.every(x => typeof x === 'string' && x.length <= 256) ? v.may : null), id: this.idOf(v) };
+        // (One of a few strings known in part: each, for `launch`.)
+        if (v.alts) p.alts = v.alts.map(a => this.pieces(a));
+        return [p];
+      }
       return [{ o: this.oOf(v), el: null }];
     }
 
