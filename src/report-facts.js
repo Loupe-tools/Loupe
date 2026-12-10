@@ -1008,20 +1008,28 @@ const ReportFacts = (() => {
   // resolved: a part not known is written `…` or by what it stands for
   // (`%TEMP%`, `[one of: …]`).
   const RUN_KIND = Object.freeze({ net: 'request', exec: 'runs a command', write: 'writes a file', read: 'reads a file', registry: 'registry', load: 'loads code', env: 'environment' });
-  const RUN_WHEN = Object.freeze({ runs: 'yes', may: 'maybe (a branch or loop not known to run)', uncalled: 'not seen (a function nothing calls)' });
+  const RUN_WHEN = Object.freeze({ runs: 'yes', may: 'maybe (on a path not known to run)', uncalled: 'not seen (a function nothing calls)' });
   function usedText(u) {
     const file = u.file ? String(u.file) : '';
+    // (How the value got there: itself, decoded by the script, computed
+    // through what was not followed, or only something that depends on
+    // it.)
+    const how = u.how === 'decoded' ? 'decoded and ' : u.how === 'computed' ? 'computed from and ' : '';
     let t;
-    switch (u.sink) {
-      case 'write': t = (u.how === 'raw' ? 'saved to ' : 'decoded and saved to ') + file; break;
-      case 'exec': t = u.how === 'raw' ? 'run as a command' : u.how === 'decoded' ? 'decoded and run as a command'
-        : u.how === 'saved' ? 'saved to ' + file + ' and run' : 'decoded, saved to ' + file + ' and run'; break;
-      case 'eval': t = u.how === 'raw' ? 'run as code' : 'decoded and run as code'; break;
-      case 'net': t = u.how === 'raw' ? 'sent in another request' : 'decoded and sent in another request'; break;
-      case 'registry': t = 'written to the registry'; break;
-      default: t = String(u.sink || '');
+    if (u.how === 'depends') t = 'only something that depends on it (a length, a test) ' + (u.sink === 'eval' ? 'is in code run' : u.sink === 'exec' ? 'is in a command run' : u.sink === 'write' ? 'is saved to ' + file : u.sink === 'net' ? 'is in another request' : 'is ' + String(u.sink || '') + ' data');
+    else {
+      switch (u.sink) {
+        case 'write': t = how + 'saved to ' + file; break;
+        case 'exec': t = u.as === 'file' ? how + 'saved to ' + file + ' and run' : u.as === 'code' ? how + 'run as code' + (u.by ? ' (' + String(u.by) + ')' : '')
+          : u.as === 'arg' ? how + 'given to a command as an argument' : how + 'run as a command'; break;
+        case 'eval': t = how + 'run as code'; break;
+        case 'net': t = how + 'sent in another request'; break;
+        case 'registry': t = how + 'written to the registry'; break;
+        default: t = String(u.sink || '');
+      }
     }
-    return u.uncalled ? t + ' (in a function nothing calls)' : t;
+    if (u.uncalled) return t + ' (in a function nothing calls)';
+    return u.may ? 'maybe ' + t : t;
   }
   function scriptRun(out, f) {
     const found = arr(f.scriptBehaviour).filter(b => b && typeof b === 'object' && (arr(b.effects).length || arr(b.needs).length)).slice(0, 4);
@@ -1037,12 +1045,12 @@ const ReportFacts = (() => {
       ]));
       const shown = needs.filter(n => n.kind !== 'env' || arr(n.usedBy).length);
       out.table('script.next' + sfx, 'Next stage' + ttl, ['Need', 'Ask', 'Used by'], shown.map(n => [
-        str(n.kind), str(n.ask), arr(n.usedBy).map(usedText).join('; ') || 'nothing that was followed',
+        str(n.kind), n.unlisted ? str(n.ask) + ' (' + (n.count | 0) + ' past the cap)' : str(n.ask), arr(n.usedBy).map(usedText).join('; ') || 'nothing that was followed',
       ]));
       const ev = b.evaluation || {};
       const why = arr(ev.droppedWhy).map(x => (Array.isArray(x) ? x[0] + ' ×' + x[1] : String(x))).join(', ');
       // (Said when the evaluation left something out.)
-      if (!ev.stopped && !ev.dropped && !arr(ev.notModeled).length && !ev.loopsCut && !ev.armsSkipped && !ev.quit && !ev.effectsLeft && !ev.needsLeft) return;
+      if (!ev.stopped && !ev.dropped && !arr(ev.notModeled).length && !ev.loopsCut && !ev.armsSkipped && !ev.quit && !ev.effectsLeft && !ev.needsLeft && !ev.cut) return;
       out.fields('script.evaluation' + sfx, 'Evaluation' + ttl, [
         ['Language', b.lang === 'js' ? 'JScript' : str(b.lang)],
         ['Stopped', str(ev.stopped)],
@@ -1053,6 +1061,7 @@ const ReportFacts = (() => {
         ['Ended at WScript.Quit', ev.quit ? true : null],
         ['Effects not listed', ev.effectsLeft || null],
         ['Needs not listed', ev.needsLeft || null],
+        ['Past its caps', str(ev.cut)],
       ]);
     });
   }

@@ -1046,48 +1046,232 @@ const ScriptEval = (() => {
   //            ([start, end] pairs); at: the call's offset in the code
   //            it is in, `layer` how many layers (`eval`) deep it is;
   //            when: 'runs' (on the script's way), 'may' (in a
-  //            branch or a loop pass whose course is not known), or
-  //            'uncalled' (in a function nothing was seen to call, run
-  //            once with its arguments not known).
+  //            branch or a loop pass whose course is not known, or after
+  //            a place the script may have ended at), or 'uncalled' (in a
+  //            function nothing was seen to call, run once with its
+  //            arguments not known).
   //            An effect a need reached says so (`from`: need ids); a
   //            file written says what it holds (`content`).
-  //   needs    [{ id, kind, ask, usedBy: [{ sink, how, effect, file }] }]
+  //   needs    [{ id, kind, ask, usedBy: [{ sink, how, as, file, by,
+  //            may, uncalled, effect }] }]
   //            kind: net (the answer to a request) | file (a file the
   //            script did not write) | env | registry; ask: what to get,
   //            written so a person can get it (`GET http://…`, `file
   //            C:\x`, `env TEMP`); usedBy: where its value went, as far
-  //            as the run followed it (`exec`, `eval`, `write`, `net`).
+  //            as the run followed it (`exec`, `eval`, `write`, `net`,
+  //            `registry`), `how` it got there (below), and for a command
+  //            line `as` what (`launch`: its program, the code an
+  //            interpreter in it is given, a file it starts, or an
+  //            argument). Past NEEDS_MAX of a kind, one need of that kind
+  //            stands for the rest (`unlisted`, `count`).
   //
   // A value not known carries where it came from (`origins`, a few at
   // most): a need, an environment variable, a file the script names, a
-  // random name. An origin is `raw` (the value itself, moved, joined to
-  // other text, saved and read back) or derived (computed from it: a
-  // decoder ran over it). When such a value reaches a sink (a command
-  // run, code run, a file then run), the need is `usedBy` that sink, and
-  // the run's statements say so (`statements`): "the answer to `GET …`
-  // is decoded by this script and run". A statement is made only where
-  // the value was followed from the request to the sink; a value that
-  // lost its origin (a loop that wrote too much to follow) says nothing.
+  // random name. Each origin says how the value holds it (`q`):
   //
-  // Everything here is the script's data: the counts are capped (EFFECTS_MAX,
-  // NEEDS_MAX, FILES_MAX, ORIGINS_MAX), each text at ARG_CHARS, and every
-  // record charges the budget's steps. What is past a cap is counted
-  // (`more`).
+  //   raw   the value itself: moved, joined to other text, saved and
+  //         read back;
+  //   dec   computed from it by what the evaluator followed (a decoder
+  //         loop, `replace`, `split`): "decoded by this script";
+  //   comp  computed from it through what the evaluator could not follow
+  //         (a function it does not know, an array whose shape it lost):
+  //         "a value this script computes from …", and only "may";
+  //   dep   a value that only depends on it, not its content: its length,
+  //         a comparison, a number read from it put into text, one of a
+  //         few fixed values it chose. Never a statement.
+  //
+  // and whether it is only possible (`may`: one of the values a branch
+  // left, an answer read before it was known to have come). When such a
+  // value reaches a sink that runs it (`statements`), the run says so:
+  // "the answer to `GET …` is decoded by this script and run". A
+  // statement is made only where the value was followed from the request
+  // to the sink, from the origins that carry its content.
+  //
+  // The files the script writes are kept by the evaluator as its
+  // variables are (`fs`: a branch that may not run writes a file that
+  // may be there; two that write it differently leave it one of the
+  // two), by their path as Windows reads one (`key`).
+  //
+  // Everything here is the script's data. Each kind of thing kept has a
+  // cap of its own (effects of a kind, needs of a kind, origins of a
+  // kind, files, the text of each kind); what is past one is counted
+  // (`more`) and, for needs and files, still stands for what it is (an
+  // answer that is not listed, a file that is not listed), so a cap never
+  // turns a followed flow into silence. Every record charges the budget's
+  // steps; the text the files hold, its memory, at most FILE_TEXT in all.
   const EFFECT_KINDS = Object.freeze(['net', 'exec', 'write', 'read', 'registry', 'load', 'env']);
-  const EFFECTS_MAX = 128;
+  const EFFECTS_MAX = 64;
   const NEEDS_MAX = 64;
   const FILES_MAX = 256;
   const ORIGINS_MAX = 8;
   const REFS_MAX = 1024;
   const ARG_CHARS = 2048;
   const ARGS_MAX = 4;
-  // What the effects' and needs' texts hold in all, per run; past it each
-  // text is cut to SHORT_CHARS.
-  const TEXT_ROOM = 256 * 1024;
+  // What the texts of one kind of record hold in all, per run; past it
+  // each new text is cut to SHORT_CHARS.
+  const TEXT_ROOM = 128 * 1024;
   const SHORT_CHARS = 64;
   const USED_MAX = 8;
   const STATEMENTS_MAX = 4;
+  // What the files a script writes hold in all (characters or bytes), per
+  // run: past it, a file's content is not kept (only where it came from).
+  const FILE_TEXT = 4 * 1024 * 1024;
   const UNKNOWN_TEXT = '\u2026';
+  const Q_RANK = Object.freeze({ dep: 0, comp: 1, dec: 2, raw: 3 });
+  const rankOf = (x) => Q_RANK[x.q] * 2 + (x.may ? 0 : 1);
+
+  // A command line as its programs read it: which word is the program,
+  // which the code an interpreter is given, which a file a program starts
+  // (`wscript a.js`, `rundll32 a.dll,f`), the rest arguments. `pieces`:
+  // strings and parts not known (one word with what is next to them).
+  // `[{ role: 'program' | 'code' | 'file', p: pieces, by }]`, `by` the
+  // interpreter (`cmd /c`, `powershell -c`). A quote is taken out of the
+  // word as Windows does; cmd.exe's line (`cmd /c …`) is split at `&`,
+  // `|` and `&&`, its redirections are not words.
+  const LAUNCH_WORDS = 256;
+  function words(pieces, cmd) {
+    const out = [];
+    let cur = null, q = false;
+    const add = (x) => {
+      if (!cur) cur = { p: [] };
+      const l = cur.p.length - 1;
+      if (typeof x === 'string' && l >= 0 && typeof cur.p[l] === 'string') cur.p[l] += x; else cur.p.push(x);
+    };
+    const end = () => { if (cur) { out.push(cur); cur = null; } };
+    for (const piece of pieces || []) {
+      if (out.length > LAUNCH_WORDS) break;
+      if (typeof piece !== 'string') { add(piece); continue; }
+      let i = 0;
+      while (i < piece.length) {
+        const c = piece.charCodeAt(i);
+        if (c === 34) { q = !q; if (!cur) cur = { p: [] }; i++; continue; }
+        if (!q && (c === 32 || c === 9)) { end(); i++; continue; }
+        if (!q && cmd && (c === 38 || c === 124 || c === 62 || c === 60)) {
+          end();
+          out.push({ op: c === 62 || c === 60 ? '>' : '&', p: [] });
+          i += piece.charCodeAt(i + 1) === c ? 2 : 1;
+          continue;
+        }
+        let j = i + 1;
+        while (j < piece.length) {
+          const d = piece.charCodeAt(j);
+          if (d === 34 || (!q && (d === 32 || d === 9 || (cmd && (d === 38 || d === 124 || d === 62 || d === 60))))) break;
+          j++;
+        }
+        add(piece.slice(i, j));
+        i = j;
+      }
+    }
+    end();
+    return out;
+  }
+  // The words of `ws` from `i` on as pieces, a space between.
+  function rest(ws, i) {
+    const p = [];
+    for (let k = i; k < ws.length; k++) { if (ws[k].op) break; if (p.length) p.push(' '); p.push(...ws[k].p); }
+    return p;
+  }
+  // A word's text when all of it is known, else null.
+  function known(w) { return w && !w.op && w.p.every(x => typeof x === 'string') ? w.p.join('') : null; }
+  function launch(pieces) {
+    const out = [];
+    command(words(pieces, false), 0, out, null, 0);
+    return out;
+  }
+  function cmdLine(pieces, out, depth) {
+    const ws = words(pieces, true);
+    let i = 0;
+    while (i < ws.length) {
+      // (A redirection's file is not a word of the command.)
+      const cur = [];
+      for (; i < ws.length && ws[i].op !== '&'; i++) {
+        if (ws[i].op === '>') { i++; continue; }
+        cur.push(ws[i]);
+      }
+      i++;
+      command(cur, 0, out, 'cmd /c', depth + 1);
+    }
+  }
+  function command(ws, from, out, by, depth) {
+    if (depth > 8 || from >= ws.length) return;
+    const w = ws[from];
+    out.push({ role: 'program', p: w.p, by });
+    const t = known(w);
+    if (t === null) return;
+    const name = t.toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|com)$/, '');
+    const arg = (k) => known(ws[k]);
+    const code = (k, nm) => { if (k < ws.length) out.push({ role: 'code', p: rest(ws, k), by: nm }); };
+    const file = (k, nm) => { if (k < ws.length && !ws[k].op) out.push({ role: 'file', p: ws[k].p, by: nm }); };
+    switch (name) {
+      case 'cmd':
+        for (let k = from + 1; k < ws.length; k++) {
+          const a = arg(k);
+          if (a === null) return;
+          if (/^\/[ck]$/i.test(a)) { cmdLine(rest(ws, k + 1), out, depth); return; }
+          if (!/^\/./.test(a)) return;
+        }
+        return;
+      case 'start': {
+        // (`start ["title"] [/b /min /wait /d dir …] program args`.)
+        let k = from + 1;
+        for (; k < ws.length; k++) {
+          const a = arg(k);
+          if (a === null || !/^\//.test(a)) break;
+          if (/^\/d$/i.test(a)) k++;
+        }
+        command(ws, k, out, by, depth + 1);
+        return;
+      }
+      case 'call': command(ws, from + 1, out, by, depth + 1); return;
+      case 'powershell': case 'pwsh':
+        for (let k = from + 1; k < ws.length; k++) {
+          const a = arg(k);
+          if (a === null) { code(k, name); return; }
+          const o = a.toLowerCase();
+          if (/^[-/](?:c|co|com|comm|comma|comman|command)$/.test(o) || /^[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc\w*)$/.test(o)) { code(k + 1, name + ' ' + a); return; }
+          if (/^[-/](?:f|fi|fil|file)$/.test(o)) { file(k + 1, name + ' ' + a); return; }
+          if (/^[-/](?:w|wi|win\w*|ep|ex|exe\w*|v|ve|ver\w*|in\w*|ou\w*|con\w*|wd|wo\w*|psc\w*|set\w*)$/.test(o)) { k++; continue; }
+          if (/^[-/]/.test(o)) continue;
+          code(k, name);
+          return;
+        }
+        return;
+      case 'mshta': {
+        const a = arg(from + 1);
+        if (from + 1 >= ws.length) return;
+        if (a !== null && /^(?:java|vb)script:/i.test(a)) code(from + 1, name);
+        else if (a === null || !/^\//.test(a)) { if (ws[from + 1].p.length && typeof ws[from + 1].p[0] === 'string' && /^(?:java|vb)script:/i.test(ws[from + 1].p[0])) code(from + 1, name); else file(from + 1, name); }
+        return;
+      }
+      case 'wscript': case 'cscript': case 'regsvr32': case 'explorer':
+        for (let k = from + 1; k < ws.length; k++) { const a = arg(k); if (a !== null && /^\//.test(a)) continue; file(k, name); return; }
+        return;
+      case 'rundll32': {
+        if (from + 1 >= ws.length) return;
+        // (`file,entry`: the file is what comes before the comma.)
+        const p = [];
+        for (const x of ws[from + 1].p) {
+          if (typeof x === 'string' && x.includes(',')) { if (x.indexOf(',') > 0) p.push(x.slice(0, x.indexOf(','))); break; }
+          p.push(x);
+        }
+        out.push({ role: 'file', p, by: name });
+        return;
+      }
+      case 'msiexec':
+        for (let k = from + 1; k < ws.length; k++) { const a = arg(k); if (a !== null && /^[-/](?:i|package|a|j[mu]?)$/i.test(a)) { file(k + 1, name); return; } }
+        return;
+      case 'node': case 'python': case 'python3': case 'pythonw': case 'py': case 'bash': case 'sh': case 'perl': case 'ruby':
+        for (let k = from + 1; k < ws.length; k++) {
+          const a = arg(k);
+          if (a !== null && /^(?:-e|--eval|-p|--print|-c|-E)$/.test(a)) { code(k + 1, name + ' ' + a); return; }
+          if (a !== null && /^-/.test(a)) continue;
+          file(k, name);
+          return;
+        }
+        return;
+      default: return;
+    }
+  }
 
   class World {
     constructor(budget) {
@@ -1096,30 +1280,60 @@ const ScriptEval = (() => {
       this.effectKeys = new Map();
       this.needs = [];
       this.needKeys = new Map();
-      this.files = new Map();
       this.refs = new Map();
-      this.more = { effects: 0, needs: 0, files: 0 };
+      this.counts = new Map();
+      this.extra = new Map();
+      this.more = { effects: {}, needs: {}, refs: 0, files: 0, fileText: 0, uses: 0 };
       this.serial = 0;
-      this.room = TEXT_ROOM;
+      this.room = new Map();
+      this.fileText = 0;
+      // The files written: by default a map; an evaluator that follows
+      // branches gives one its arms keep (`fs`: get, set, keys).
+      // (`get`: what may be there, `undefined` for nothing written, `null`
+      // for a file deleted; null when that is not known. `may`: one of
+      // several.)
+      const m = new Map();
+      this.fs = { get: (k) => (m.has(k) ? m.get(k) : [undefined]), set: (k, v) => { m.set(k, [v]); }, may: (k, l) => { m.set(k, l); }, keys: () => m.keys(), size: () => m.size };
+      // Files past FILES_MAX that hold a value from outside: where it came
+      // from, for a file that is not listed (`file`).
+      this.lostFiles = null;
     }
 
-    // An origin, made once per `id`: `{ id, kind, label, need, raw }` and
-    // its derived twin (`d`). Past REFS_MAX ids, none (a value made then
-    // carries no origin: it is said about nowhere).
+    // One more of a kind kept (`kind`), within `max`.
+    room1(kind, max) {
+      const n = this.counts.get(kind) || 0;
+      if (n >= max) return false;
+      this.counts.set(kind, n + 1);
+      return true;
+    }
+
+    // An origin, made once per `id`: `{ id, kind, label, need, q: 'raw' }`,
+    // its other forms (`variant`). Past REFS_MAX of its kind, none (a
+    // value made then carries no origin, only which value it is, `idKey`).
     origin(id, kind, label, need) {
       let o = this.refs.get(id);
       if (o) return o;
-      if (this.refs.size >= REFS_MAX) return null;
+      if (!need && !this.room1('ref:' + kind, REFS_MAX)) { this.more.refs++; return null; }
       this.b.tick(1);
-      o = { id, kind, label: label || null, need: need || null, raw: true };
-      o.d = { id, kind, label: o.label, need: o.need, raw: false };
-      o.d.d = o.d;
+      o = { id, kind, label: label || null, need: need || null, q: 'raw', raw: true, may: false, vs: null };
+      o.base = o;
       this.refs.set(id, o);
       return o;
     }
 
-    // Origins together (a value made of both), each once, a raw one
-    // winning over its derived twin; past ORIGINS_MAX, needs first.
+    // `o` held as `q`, maybe or not: one object per form, made once.
+    variant(o, q, may) {
+      const base = o.base;
+      if (q === 'raw' && !may) return base;
+      const k = q + (may ? '?' : '');
+      const vs = base.vs || (base.vs = new Map());
+      let v = vs.get(k);
+      if (!v) { v = Object.create(base); v.q = q; v.raw = q === 'raw'; v.may = !!may; vs.set(k, v); }
+      return v;
+    }
+
+    // Origins together (a value made of both), each once, the form that
+    // holds the most of it winning; past ORIGINS_MAX, needs first.
     union(a, b) {
       if (!a || !a.length) return b && b.length ? b : null;
       if (!b || !b.length || a === b) return a;
@@ -1127,32 +1341,63 @@ const ScriptEval = (() => {
       for (const x of b) {
         const i = out.findIndex(y => y.id === x.id);
         if (i < 0) out.push(x);
-        else if (x.raw && !out[i].raw) out[i] = x;
+        else if (rankOf(x) > rankOf(out[i])) out[i] = x;
       }
       if (out.length <= ORIGINS_MAX) return out;
       out.sort((x, y) => (y.need ? 1 : 0) - (x.need ? 1 : 0));
       return out.slice(0, ORIGINS_MAX);
     }
 
-    // Origins of a value computed from them.
-    derive(os) {
+    // The origins in a new form: `f(x)` gives each its `[q, may]`.
+    remap(os, f) {
       if (!os || !os.length) return null;
-      if (os.every(x => !x.raw)) return os;
-      return os.map(x => x.d);
+      let out = null;
+      for (let i = 0; i < os.length; i++) {
+        const x = os[i];
+        const [q, may] = f(x);
+        const y = q === x.q && may === x.may ? x : this.variant(x, q, may);
+        if (y !== x && !out) out = os.slice(0, i);
+        if (out) out.push(y);
+      }
+      return out || os;
     }
 
-    // A need, once per kind and ask; its origin (raw).
+    // Computed from them by what was followed.
+    derive(os) { return this.remap(os, x => [x.q === 'raw' ? 'dec' : x.q, x.may]); }
+    // Computed from them through what was not followed.
+    comp(os) { return this.remap(os, x => [x.q === 'raw' || x.q === 'dec' ? 'comp' : x.q, x.may]); }
+    // Only depending on them.
+    depend(os) { return this.remap(os, x => ['dep', x.may]); }
+    // Only possibly.
+    maybe(os) { return this.remap(os, x => [x.q, true]); }
+
+    // A need, once per kind and ask; its origin (raw). Past NEEDS_MAX of
+    // its kind, the one that stands for the rest of that kind (`unlisted`:
+    // "an answer that is not listed"), counted.
     need(kind, ask, extra) {
       const k = kind + '\u0000' + ask;
       const id = this.needKeys.get(k);
       if (id) return this.refs.get(id) || null;
-      if (this.needs.length >= NEEDS_MAX) { this.more.needs++; return null; }
-      this.b.work(ask.length);
+      if (!this.room1('need:' + kind, NEEDS_MAX)) return this.unlisted(kind);
+      ask = this.text([ask], 'need:' + kind).text;
       const n = Object.assign({ id: 'n' + (this.needs.length + 1), kind, ask, usedBy: [] }, extra || {});
       const o = this.origin(n.id, 'need', ask, n);
-      if (!o) return null;
       this.needs.push(n);
       this.needKeys.set(k, n.id);
+      return o;
+    }
+
+    unlisted(kind) {
+      this.more.needs[kind] = (this.more.needs[kind] || 0) + 1;
+      const id = 'n+' + kind;
+      let o = this.refs.get(id);
+      if (!o) {
+        this.b.tick(1);
+        const n = { id, kind, ask: kind === 'net' ? 'an answer that is not listed' : kind + ' not listed', usedBy: [], unlisted: true, count: 0 };
+        o = this.origin(id, 'need', kind === 'env' ? '%\u2026%' : n.ask, n);
+        this.extra.set(id, n);
+      }
+      o.need.count++;
       return o;
     }
 
@@ -1161,7 +1406,7 @@ const ScriptEval = (() => {
       const nm = String(name).slice(0, 64);
       const n = this.need('env', 'env ' + nm);
       if (!n) return null;
-      if (!n.label || n.label.startsWith('env ')) { n.label = '%' + nm + '%'; n.d.label = n.label; }
+      if (!n.need.unlisted && (!n.label || n.label.startsWith('env '))) n.label = '%' + nm + '%';
       return n;
     }
 
@@ -1169,7 +1414,7 @@ const ScriptEval = (() => {
     // path, a random name): its identity, no need.
     ref(kind, key, label) {
       const o = this.origin(kind + ':' + key, kind, label);
-      if (o && o.file === undefined) { o.file = key; o.d.file = key; }
+      if (o && o.file === undefined) o.file = key;
       return o;
     }
 
@@ -1178,14 +1423,18 @@ const ScriptEval = (() => {
 
     // ── Values as pieces ──
     // An evaluator hands a value over as pieces: strings, and for each
-    // part not known `{ o: origins | null, el: [strings] | null }` (`el`:
-    // the items of the list it was read from at an index not known).
+    // part not known `{ o: origins | null, el: [strings] | null, id }`
+    // (`el`: the items of the list it was read from at an index not known;
+    // `id`: which value it is).
 
     // The pieces as text: a part not known written by what it stands for
     // (a variable, a file's path, the items it is one of) or `…`; and
-    // where each such part is (`marks`).
-    text(pieces) {
-      const max = this.room > 0 ? ARG_CHARS : SHORT_CHARS;
+    // where each such part is (`marks`). `kind`: whose room it takes
+    // (`TEXT_ROOM` a kind); `free`: not charged yet (a record that may
+    // be one already kept).
+    text(pieces, kind, free) {
+      const left = this.room.has(kind) ? this.room.get(kind) : TEXT_ROOM;
+      const max = left > 0 ? ARG_CHARS : SHORT_CHARS;
       let t = '';
       const marks = [];
       for (const p of pieces || []) {
@@ -1196,8 +1445,8 @@ const ScriptEval = (() => {
         marks.push([s, Math.min(t.length, max)]);
       }
       if (t.length > max) t = t.slice(0, max) + UNKNOWN_TEXT;
-      this.room -= t.length;
       this.b.work(t.length);
+      if (!free) this.room.set(kind, left - t.length);
       return { text: t, marks: marks.filter(m => m[0] < t.length) };
     }
 
@@ -1209,23 +1458,43 @@ const ScriptEval = (() => {
       if (id && id.kind === 'need' && id.need && id.need.kind === 'env') return id.label;
       if (id && id.label && (id.kind === 'ref' || id.kind === 'self' || id.kind === 'folder' || id.kind === 'random')) return '[' + id.label + ']';
       if (p.el && p.el.length) return '[one of: ' + Array.from(new Set(p.el)).join(', ') + ']';
-      if (id && id.kind === 'need' && id.need) return '[the answer to ' + id.need.ask + ']';
+      if (id && id.kind === 'need' && id.need) return '[' + (id.need.unlisted ? id.need.ask : 'the answer to ' + id.need.ask) + ']';
       return UNKNOWN_TEXT;
     }
 
-    // A key that names the same text: known pieces as written (case and
-    // slashes as Windows reads a path), a part not known by its identity
-    // (a raw origin of its own); null when a part has none.
+    // A key that names the same file: the path as Windows reads one (case,
+    // `/` for `\`, `.` and `..` segments, a name's trailing dots and
+    // spaces, quotes taken out), a part not known by its identity (a raw
+    // origin of its own, else which value it is); null when a part has
+    // neither.
     key(pieces) {
       let k = '';
       for (const p of pieces || []) {
-        if (typeof p === 'string') { k += p.toLowerCase().replace(/\//g, '\\'); continue; }
+        if (typeof p === 'string') { k += p; continue; }
         const id = this.idKey(p);
         if (id === null) return null;
         k += id;
       }
       this.b.work(k.length);
-      return k.length > 4 * ARG_CHARS ? null : k;
+      if (k.length > 4 * ARG_CHARS) return null;
+      k = k.toLowerCase().replace(/\//g, '\\').replace(/"/g, '').trim();
+      let pre = '';
+      if (k.startsWith('\\\\')) { pre = '\\\\'; k = k.slice(2); }
+      const segs = k.split('\\');
+      const out = [];
+      for (let i = 0; i < segs.length; i++) {
+        let s = segs[i];
+        if (s === '' && i > 0) continue;
+        if (s === '.') continue;
+        if (s === '..') {
+          // (Not above a drive or the root.)
+          if (out.length && !(out.length === 1 && (out[0] === '' || /^[a-z]:$/.test(out[0])))) out.pop();
+          continue;
+        }
+        if (i < segs.length - 1 || s.length) s = s.replace(/[. ]+$/, '');
+        out.push(s);
+      }
+      return pre + out.join('\\');
     }
 
     // A part not known as a key: where it came from when that is one
@@ -1249,7 +1518,8 @@ const ScriptEval = (() => {
     effect(kind, api, args, opt) {
       const o = opt || {};
       this.b.tick(1);
-      const texts = (args || []).slice(0, ARGS_MAX).map(a => this.text(a));
+      const room = 'effect:' + kind;
+      const texts = (args || []).slice(0, ARGS_MAX).map(a => this.text(a, room, true));
       const key = kind + '\u0000' + api + '\u0000' + texts.map(t => t.text).join('\u0001') + '\u0000' + (o.at || 0) + '\u0000' + (o.layer || 0);
       this.b.work(key.length);
       const old = this.effectKeys.get(key);
@@ -1259,7 +1529,10 @@ const ScriptEval = (() => {
         if (o.when === 'runs' || (o.when === 'may' && e.when === 'uncalled')) e.when = o.when;
         return old;
       }
-      if (this.effects.length >= EFFECTS_MAX) { this.more.effects++; return -1; }
+      if (!this.room1('effect:' + kind, EFFECTS_MAX)) { this.more.effects[kind] = (this.more.effects[kind] || 0) + 1; return -1; }
+      let used = 0;
+      for (const t of texts) used += t.text.length;
+      this.room.set(room, (this.room.has(room) ? this.room.get(room) : TEXT_ROOM) - used);
       const e = { kind, api, args: texts.map(t => t.text), marks: texts.map(t => t.marks), at: o.at || 0, layer: o.layer || 0, when: o.when || 'runs' };
       if (o.content) e.content = o.content;
       this.effects.push(e);
@@ -1267,91 +1540,169 @@ const ScriptEval = (() => {
       return this.effects.length - 1;
     }
 
-    // A need `n` (an origin) used by `sink` (`how`: 'raw' or 'decoded';
-    // `file`: the file it went through), from effect `ei`.
-    use(o, sink, how, ei, file, when) {
-      const n = o && o.need;
+    // The value of origin `x` reached `sink` (from effect `ei`): `info`
+    // says as what (`as`: program, code, file, arg), through which file
+    // (`file`), by what (`by`), and when (`when`, `may`). The need it came
+    // from is used there; the effect says which needs reached it.
+    use(x, sink, ei, info) {
+      const n = x && x.need;
       if (!n) return;
-      // (The effect says which needs reached it.)
+      const i = info || {};
       const e = ei >= 0 ? this.effects[ei] : null;
       if (e && (!e.from || (!e.from.includes(n.id) && e.from.length < USED_MAX))) (e.from || (e.from = [])).push(n.id);
-      if (n.usedBy.length >= USED_MAX) return;
-      const u = { sink, how, effect: ei };
-      if (file) u.file = file;
-      if (ei < 0 && this.api) u.api = this.api;
-      if (when === 'uncalled') u.uncalled = true;
-      if (n.usedBy.some(x => x.sink === u.sink && x.how === u.how && x.file === u.file && !!x.uncalled === !!u.uncalled)) return;
+      const u = { sink, how: x.q === 'raw' ? 'raw' : x.q === 'dec' ? 'decoded' : x.q === 'comp' ? 'computed' : 'depends', effect: ei };
+      if (i.as) u.as = i.as;
+      if (i.file) u.file = i.file;
+      if (i.by) u.by = i.by;
+      if (ei < 0 && i.api) u.api = i.api;
+      if (i.when === 'uncalled') u.uncalled = true;
+      else if (x.may || i.may || i.when === 'may') u.may = true;
+      const same = (a) => a.sink === u.sink && a.how === u.how && a.as === u.as && a.file === u.file && a.by === u.by && !!a.uncalled === !!u.uncalled;
+      const j = n.usedBy.findIndex(same);
+      if (j >= 0) {
+        // (Followed on the script's way where it was only possible before.)
+        if (n.usedBy[j].may && !u.may && !u.uncalled) { delete n.usedBy[j].may; n.usedBy[j].effect = ei; }
+        return;
+      }
+      if (n.usedBy.length >= USED_MAX) {
+        // (Full: a use that makes a statement takes the place of one that
+        // does not.)
+        const k = runs(u) ? n.usedBy.findIndex(a => !runs(a)) : -1;
+        this.more.uses++;
+        if (k < 0) return;
+        n.usedBy.splice(k, 1);
+      }
       n.usedBy.push(u);
     }
 
-    // A file the script writes (`content`: origins, or known bytes
-    // `bytes`), by its path's key.
-    write(api, path, content, opt) {
-      const ei = this.effect('write', api, [path], opt);
-      const k = this.key(path);
-      const t = this.text(path).text;
-      const os = content && content.o ? content.o : null;
-      // (What it holds, said on the effect.)
-      if (ei >= 0 && !this.effects[ei].content) this.effects[ei].content = this.describe(content);
-      for (const x of os || []) this.use(x, 'write', x.raw ? 'raw' : 'decoded', ei, t, opt && opt.when);
-      if (k === null) return ei;
-      if (!this.files.has(k) && this.files.size >= FILES_MAX) { this.more.files++; return ei; }
-      this.files.set(k, { path: t, o: os, bytes: content && content.bytes ? content.bytes : null, text: content && typeof content.text === 'string' ? content.text : null, effect: ei });
-      return ei;
-    }
+    // ── Files ──
 
-    // What the script wrote at `path` (pieces), if it did.
+    // What may be at `path` (pieces): `{ states, may }`, each state
+    // `{ path, o, bytes, text }` the script wrote there; `may` when it may
+    // also not be there or be another. Null when that is not known.
     file(path) {
       const k = this.key(path);
-      return k === null ? null : this.files.get(k) || null;
+      if (k === null) return null;
+      const all = this.fs.get(k);
+      if (!all) return null;
+      const states = all.filter(x => x && x.st);
+      if (!states.length && this.lostFiles && this.lostAll) return { states: [{ st: true, path: 'a file that is not listed', o: this.maybe(this.lostFiles), bytes: null, text: null }], may: true, lost: true };
+      return { states, may: states.length !== all.length || states.length > 1 };
     }
 
-    // A command line run (`exec`) or code run (`eval`): every need its
-    // text came from is used there; so is every one whose answer the
-    // script saved in a file the command line names.
-    run(kind, api, pieces, opt) {
-      const ei = kind === 'exec' ? this.effect('exec', api, [pieces], opt) : -1;
-      this.api = api;
-      const when = opt && opt.when;
-      const sink = kind === 'exec' ? 'exec' : 'eval';
-      for (const p of pieces || []) {
-        if (!p || typeof p !== 'object' || !p.o) continue;
-        for (const x of p.o) {
-          if (x.need) this.use(x, sink, x.raw ? 'raw' : 'decoded', ei, null, when);
-          // (A file's path, read from what names it: `GetFile(p).ShortPath`.)
-          if (x.kind === 'ref' && x.raw) { const f = this.files.get(x.file); if (f) this.ranFile(f, sink, ei, when); }
-        }
-      }
-      if (kind !== 'exec' || !this.files.size) return ei;
-      // A file named in the command line as it was written.
-      const k = this.key(pieces);
-      if (k === null) {
-        // (The known text before what is not known: a path there.)
-        let pre = '';
-        for (const p of pieces || []) { if (typeof p !== 'string') { const id = this.idKey(p); if (id === null) break; pre += id; } else pre += p.toLowerCase().replace(/\//g, '\\'); }
-        this.ranIn(pre, sink, ei, when);
-      } else this.ranIn(k, sink, ei, when);
+    // A file the script writes (`content`: origins `o`, or known `bytes`
+    // or `text`), by its path's key.
+    write(api, path, content, opt) {
+      const ei = this.effect('write', api, [path], opt);
+      const t = this.text(path, 'effect:write', true).text;
+      const c = content || {};
+      const os = c.o || null;
+      // (What it holds, said on the effect.)
+      if (ei >= 0 && !this.effects[ei].content) this.effects[ei].content = this.describe(c);
+      for (const x of os || []) this.use(x, 'write', ei, { file: t, api, when: opt && opt.when });
+      this.put(path, { st: true, path: t, o: os, bytes: c.bytes || null, text: typeof c.text === 'string' ? c.text : null });
       return ei;
     }
 
-    ranIn(k, sink, ei, when) {
-      if (!k) return;
-      let n = 0;
-      for (const [fk, f] of this.files) {
-        if (++n > FILES_MAX) break;
+    // A file's state set at `path`: its text and bytes charged once (at
+    // most FILE_TEXT in all; past it they are not kept). Files that hold
+    // a value from outside and files of the script's own text each have
+    // FILES_MAX; past it, one that holds a value from outside is
+    // remembered as a file that is not listed (`file`).
+    put(path, st) {
+      const k = this.key(path);
+      if (k === null) return;
+      if (st && (st.text !== null || st.bytes)) {
+        const n = st.text !== null ? st.text.length * 2 : st.bytes.length;
+        if (this.fileText + n > FILE_TEXT) { this.more.fileText++; st = Object.assign({}, st, { text: null, bytes: null }); } else { this.fileText += n; this.b.hold(n); }
+      }
+      const g = this.fs.get(k);
+      if (g && g.every(x => x === undefined) && !this.room1(st && st.o ? 'file:out' : 'file:own', FILES_MAX)) {
+        this.more.files++;
+        if (st && st.o) { this.lostFiles = this.union(this.lostFiles, st.o); this.lostAll = true; }
+        return;
+      }
+      this.b.work(k.length);
+      this.fs.set(k, st);
+    }
+
+    // A file deleted (`*` and `?` in its name as DeleteFile reads them),
+    // or every file under a folder (`tree`); one whose path is not known
+    // may be any.
+    remove(path, tree) {
+      const k = this.key(path);
+      if (tree && k !== null) {
+        for (const fk of Array.from(this.fs.keys())) { this.b.work(fk.length); if (fk.startsWith(k + '\\')) this.fs.set(fk, null); }
+        return;
+      }
+      if (k === null) { for (const fk of Array.from(this.fs.keys())) { const g = this.fs.get(fk); if (g) this.fs.may(fk, g.includes(null) ? g : g.concat([null])); } return; }
+      if (!/[*?]/.test(k)) { const g = this.fs.get(k); if (!g || !g.every(x => x === undefined)) this.fs.set(k, null); return; }
+      // (A wildcard: the names it matches, in the folder it names.)
+      const at = k.lastIndexOf('\\');
+      const dir = k.slice(0, at + 1), pat = k.slice(at + 1);
+      let re = '^';
+      for (const ch of pat) re += ch === '*' ? '[^\\\\]*' : ch === '?' ? '[^\\\\]' : ch.replace(/[\\^$.|+()[\]{}]/g, '\\$&');
+      const m = new RegExp(re + '$'); /* safeRegex: builtin */
+      for (const fk of Array.from(this.fs.keys())) {
         this.b.work(fk.length);
-        // (The whole path: not one that runs on into a longer name, nor
-        // the end of a longer path, `a.exe` in `C:\x\a.exe`.)
-        let i = k.indexOf(fk), n2 = 0;
-        while (i >= 0 && n2++ < 64) {
-          if (!/[\w.\-]/.test(k[i + fk.length] || '') && !/[^\s"'=,;(&|>]/.test(k[i - 1] || ' ')) { this.ranFile(f, sink, ei, when); break; }
-          i = k.indexOf(fk, i + 1);
-        }
+        if (fk.startsWith(dir) && !fk.slice(dir.length).includes('\\') && m.test(fk.slice(dir.length))) this.fs.set(fk, null);
       }
     }
 
-    ranFile(f, sink, ei, when) {
-      for (const x of f.o || []) if (x.need) this.use(x, sink, x.raw ? 'saved' : 'decoded-saved', ei, f.path, when);
+    // A file copied (`move`: and the first one gone).
+    copy(api, from, to, opt, move) {
+      const f = this.file(from);
+      let c;
+      if (!f) c = { o: null };
+      else if (f.states.length === 1 && !f.may) c = f.states[0];
+      else { let os = null; for (const s of f.states) os = this.union(os, s.o); c = { o: os ? this.maybe(os) : null }; }
+      const ei = this.effect('write', api, [from, to], opt);
+      const t = this.text(to, 'effect:write', true).text;
+      if (ei >= 0 && !this.effects[ei].content) this.effects[ei].content = this.describe(c);
+      for (const x of c.o || []) this.use(x, 'write', ei, { file: t, api, when: opt && opt.when });
+      if (move) this.remove(from);
+      this.put(to, { st: true, path: t, o: c.o || null, bytes: c.bytes || null, text: typeof c.text === 'string' ? c.text : null });
+      return ei;
+    }
+
+    // ── What runs ──
+
+    // Code run (`eval`): every origin in it reaches it as code. A command
+    // line run (`exec`): read by `launch`; an origin in its program, in
+    // the code an interpreter in it is given, or in a file it starts (the
+    // content the script saved there, by its path) is run; one elsewhere
+    // is an argument, listed as such.
+    run(kind, api, pieces, opt) {
+      const when = opt && opt.when;
+      if (kind !== 'exec') {
+        for (const x of this.originsIn(pieces) || []) this.use(x, 'eval', -1, { as: 'code', api, when });
+        return -1;
+      }
+      const ei = this.effect('exec', api, [pieces], opt);
+      const spans = launch(pieces);
+      const seen = new Set();
+      for (const s of spans) {
+        for (const p of s.p) if (p && typeof p === 'object') seen.add(p);
+        for (const x of this.originsIn(s.p) || []) this.use(x, 'exec', ei, { as: s.role, by: s.by, api, when });
+        if (s.role === 'code') continue;
+        // The file it names: what the script saved there; or one a value
+        // names (`GetFile(p).ShortPath`, a `ref`).
+        let f = this.file(s.p);
+        const only = s.p.filter(x => x !== '');
+        if (only.length === 1 && typeof only[0] === 'object' && only[0].o && only[0].o.length === 1 && only[0].o[0].kind === 'ref' && only[0].o[0].raw) {
+          const all = this.fs.get(only[0].o[0].file);
+          const states = all ? all.filter(x => x && x.st) : [];
+          if (states.length) f = { states, may: states.length !== all.length || states.length > 1 };
+        }
+        if (!f) continue;
+        for (const st of f.states) for (const x of st.o || []) this.use(x, 'exec', ei, { as: 'file', file: st.path, by: s.by, api, when, may: f.may });
+      }
+      // (The rest: arguments.)
+      for (const p of pieces || []) {
+        if (!p || typeof p !== 'object' || seen.has(p)) continue;
+        for (const x of p.o || []) this.use(x, 'exec', ei, { as: 'arg', api, when });
+      }
+      return ei;
     }
 
     // What a file written holds, in words.
@@ -1359,50 +1710,85 @@ const ScriptEval = (() => {
       const c = content || {};
       if (c.bytes) return c.bytes.length + ' bytes the script built';
       if (typeof c.text === 'string') return c.text.length + ' characters of text the script built';
-      for (const x of c.o || []) if (x.need && x.need.kind === 'net') return (x.raw ? 'the answer to ' : 'decoded from the answer to ') + x.need.ask;
-      for (const x of c.o || []) if (x.need) return (x.raw ? 'what ' : 'decoded from what ') + x.need.ask + ' holds';
+      const best = (c.o || []).filter(x => x.need && x.q !== 'dep').sort((a, b) => rankOf(b) - rankOf(a))[0];
+      if (best) {
+        const n = best.need;
+        const what = n.kind === 'net' ? (n.unlisted ? n.ask : 'the answer to ' + n.ask) : n.unlisted ? n.ask : 'what ' + n.ask + ' holds';
+        return (best.may ? 'maybe ' : '') + (best.q === 'raw' ? what : best.q === 'dec' ? 'decoded from ' + what : 'computed from ' + what);
+      }
       return 'not known';
     }
 
     // What the run returns on its candidate.
     result() {
-      const needs = this.needs.map(n => {
+      const out = (n) => {
         const r = { id: n.id, kind: n.kind, ask: n.ask, usedBy: n.usedBy.slice() };
         if (n.request) r.request = n.request;
+        if (n.unlisted) { r.unlisted = true; r.count = n.count; }
         return r;
-      });
-      return { effects: this.effects.slice(), needs, more: Object.assign({}, this.more) };
+      };
+      const needs = this.needs.map(out);
+      for (const n of this.extra.values()) needs.push(out(n));
+      return { effects: this.effects.slice(), needs, more: JSON.parse(JSON.stringify(this.more)) };
     }
+  }
+
+  // Does a use run the value: as code, as a command's program, in the
+  // code an interpreter is given, or saved to a file a command starts?
+  function runs(u) {
+    if (u.how === 'depends' || u.uncalled) return false;
+    return u.sink === 'eval' || (u.sink === 'exec' && (u.as === 'program' || u.as === 'code' || u.as === 'file'));
   }
 
   function makeWorld(budget) { return new World(budget); }
 
-  // What a run's needs say: for each request whose answer reaches a sink
-  // that runs it, one sentence ("the answer to `GET …` is decoded by
-  // this script and run"), with how it got there. Only what ran or may
-  // have run (not a function nothing was seen to call), at most
-  // STATEMENTS_MAX. `{ need, text, how, sink, file }`.
+  // What a run's caps left out (`World.more`), in words; '' when nothing.
+  function worldCut(more) {
+    const m = more || {};
+    const out = [];
+    const kinds = { net: 'requests', exec: 'commands', write: 'file writes', read: 'file reads', registry: 'registry calls', load: 'loads', env: 'environment reads', file: 'files read', registry2: '' };
+    for (const k of Object.keys(m.effects || {}).sort()) out.push(m.effects[k] + ' ' + (kinds[k] || k) + ' not listed');
+    for (const k of Object.keys(m.needs || {}).sort()) out.push(m.needs[k] + ' ' + (k === 'net' ? 'answers' : k === 'env' ? 'environment variables' : k === 'file' ? 'files read' : 'registry values') + ' needed, not listed one by one');
+    if (m.files) out.push(m.files + ' files written past the ' + FILES_MAX + ' followed');
+    if (m.fileText) out.push(m.fileText + ' files whose content was not kept (past ' + (FILE_TEXT >> 20) + ' MiB in all)');
+    if (m.refs) out.push(m.refs + ' names not followed (random names, paths)');
+    if (m.uses) out.push(m.uses + ' uses of values from outside not listed');
+    return out.join('; ');
+  }
+
+  // What a run's needs say: for each request whose answer reaches what
+  // runs it (`runs`), one sentence ("the answer to `GET …` is decoded by
+  // this script and run"), in words that fit what was followed: "may"
+  // where it was only possible (a branch, a value one of several, a file
+  // that may hold it), "a value this script computes from" where it went
+  // through what was not followed. Not from a function nothing was seen
+  // to call. At most STATEMENTS_MAX, those that run first.
+  // `{ need, text, how, sink, as, file, may }`.
   function statements(cand) {
     const out = [];
     const effects = (cand && cand.effects) || [];
     for (const n of (cand && cand.needs) || []) {
       if (n.kind !== 'net') continue;
       for (const u of n.usedBy || []) {
-        if (u.uncalled || (u.sink !== 'exec' && u.sink !== 'eval')) continue;
+        if (!runs(u)) continue;
         const e = effects[u.effect];
-        const by = e ? e.api : u.api || (u.sink === 'eval' ? 'eval' : 'a command');
-        let text = 'the answer to ' + n.ask;
-        if (u.how === 'raw') text += u.sink === 'eval' ? ' is run as code' : ' is run as a command';
-        else if (u.how === 'decoded') text += ' is decoded by this script and run' + (u.sink === 'eval' ? ' as code' : '');
-        else if (u.how === 'saved') text += ' is saved to ' + u.file + ' and run';
-        else text += ' is decoded by this script, saved to ' + u.file + ' and run';
-        text += ' (' + by + ')';
+        const api = e ? e.api : u.api || (u.sink === 'eval' ? 'eval' : 'a command');
+        const by = api + (u.by ? ': ' + u.by : '');
+        const of = n.unlisted ? n.ask : 'the answer to ' + n.ask;
+        const comp = u.how === 'computed';
+        const may = !!u.may || comp;
+        const dec = u.how === 'decoded' ? 'decoded by this script' : '';
+        let verb;
+        if (u.as === 'file') verb = (dec ? dec + ', ' : '') + 'saved to ' + u.file + ' and run';
+        else verb = (dec ? dec + ' and ' : '') + (u.sink === 'eval' || u.as === 'code' ? 'run as code' : 'run as a command');
+        const text = (comp ? 'a value this script computes from ' + of : of) + (may ? ' may be ' : ' is ') + verb + ' (' + by + ')';
         if (out.some(s => s.text === text)) continue;
-        out.push({ need: n.id, text, how: u.how, sink: u.sink, file: u.file || null });
-        if (out.length >= STATEMENTS_MAX) return out;
+        out.push({ need: n.id, text, how: u.how, sink: u.sink, as: u.as || 'code', file: u.file || null, may });
       }
     }
-    return out;
+    // (Those followed on a path that runs first.)
+    out.sort((a, b) => (a.may ? 1 : 0) - (b.may ? 1 : 0));
+    return out.slice(0, STATEMENTS_MAX);
   }
 
   // A script over this much code gets a quarter of the budget (see shrink).
@@ -1419,7 +1805,7 @@ const ScriptEval = (() => {
 
   return {
     BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, regexTree, regexWays, gramFilter, keywordsIn, iocCore, MARK, cutAtPlaceholder, knownWords, isText, telling, now, LARGE, VISIT_STEPS,
-    codeSize, hides, sinks, pageSinks, SHAPES, makeWorld, statements, EFFECT_KINDS, UNKNOWN_TEXT,
+    codeSize, hides, sinks, pageSinks, SHAPES, makeWorld, statements, launch, runs, worldCut, EFFECT_KINDS, UNKNOWN_TEXT,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
 })();
@@ -1797,10 +2183,13 @@ Object.assign(EncodedContentDetector.prototype, {
     severity = EncodedContentDetector._propagateInnerFindings(severity, iocs, inner);
     // The download-and-run statement, a detection of its own: high,
     // whichever way the answer reached what runs it (as code, as a
-    // command, or saved to a file the script then starts).
+    // command, or saved to a file the script then starts), on a path that
+    // runs; medium where it is only possible ("may").
     for (const st of said) {
-      iocs.push({ type: IOC.PATTERN, url: 'Download and run: ' + st.text, severity: 'high' });
-      if (severity !== 'critical') severity = 'high';
+      const sev = st.may ? 'medium' : 'high';
+      iocs.push({ type: IOC.PATTERN, url: 'Download and run: ' + st.text, severity: sev });
+      const rank = { critical: 4, high: 3, medium: 2, low: 1, info: 1 };
+      if ((rank[sev] || 0) > (rank[severity] || 0)) severity = sev;
     }
     const technique = langName + ' deobfuscation';
     return {
@@ -1842,6 +2231,9 @@ Object.assign(EncodedContentDetector.prototype, {
     const effects = cand.effects || [];
     const used = (cand.needs || []).some(n => (n.usedBy || []).some(u => !u.uncalled));
     if (!said.length && !used && !effects.some(e => e.when !== 'uncalled')) return;
+    // (Past a cap, the list is cut: said, as a part not read.)
+    const cut = ScriptEval.worldCut(cand.worldMore);
+    if (cut) this._scriptEvalNote(cand.lang, 'listed only part of what the script does', cut);
     const eb = this._scriptEvalBudget();
     const list = eb.behaviours || (eb.behaviours = []);
     if (list.length < 8) list.push(this._scriptEvalBehaviour(cand, said));
@@ -1867,9 +2259,14 @@ Object.assign(EncodedContentDetector.prototype, {
   // data, capped (`World`); null when there is nothing to say.
   _scriptEvalBehaviour(cand, said) {
     const c = cand.counts || {};
-    const effects = (cand.effects || []).slice(0, 64);
-    const needs = (cand.needs || []).slice(0, 32);
+    // (The calls a value from outside reached first, then the rest, each
+    // in the script's order.)
+    const all = cand.effects || [];
+    const pick = all.map((e, i) => i).sort((a, b) => ((all[b].from ? 1 : 0) - (all[a].from ? 1 : 0)) || a - b).slice(0, 64).sort((a, b) => a - b);
+    const effects = pick.map(i => all[i]);
+    const needs = (cand.needs || []).filter(n => n.unlisted || (n.usedBy || []).length).concat((cand.needs || []).filter(n => !n.unlisted && !(n.usedBy || []).length)).slice(0, 32);
     const more = cand.worldMore || {};
+    const sum = (m) => { let t = 0; for (const k in m || {}) t += m[k]; return t; };
     const evaluation = {
       stopped: cand.stopped || null,
       dropped: c.dropped || 0,
@@ -1878,8 +2275,9 @@ Object.assign(EncodedContentDetector.prototype, {
       loopsCut: c.loopsCut || 0,
       armsSkipped: c.armsSkipped || 0,
       quit: !!c.quit,
-      effectsLeft: (more.effects || 0) + Math.max(0, (cand.effects || []).length - effects.length),
-      needsLeft: (more.needs || 0) + Math.max(0, (cand.needs || []).length - needs.length),
+      effectsLeft: sum(more.effects) + Math.max(0, all.length - effects.length),
+      needsLeft: sum(more.needs) + Math.max(0, (cand.needs || []).length - needs.length),
+      cut: ScriptEval.worldCut(more),
     };
     return { lang: cand.lang, effects, needs, statements: said.map(x => x.text), evaluation };
   },
