@@ -15,6 +15,12 @@
 // waited, or (room for stopped scans set to nothing) let them go and
 // started again. Started again, it leaves the load's archive budget where
 // one undisturbed scan does.
+//
+// A file opened while the scan is inside one of its analyses (a JAR's,
+// which hands the thread back as it goes) finds the scan's budgets lent
+// to the page for it: it neither resets nor holds them. Each file ends as
+// it does undisturbed, the scan's budgets and the opened file's load
+// budget where they end then.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect, Page } from '@playwright/test';
@@ -23,7 +29,7 @@ import * as path from 'node:path';
 import { gotoBundle, dumpFindings, REPO_ROOT } from '../helpers/playwright-helpers';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { zip } = require(path.join(REPO_ROOT, 'tests/helpers/zip-damage.js'));
+const { zip, forge } = require(path.join(REPO_ROOT, 'tests/helpers/zip-damage.js'));
 
 const VBS = fs.readFileSync(path.join(REPO_ROOT, 'examples/windows-scripts/example.vbs'));
 
@@ -250,6 +256,123 @@ test.describe('contents scan order', () => {
     // runs thrown away charged nothing that was kept.
     const b = await budgets(page);
     expect(Math.abs(b.bytes - refBudget.bytes)).toBeLessThan(1 << 20);
+  });
+
+  // The first file: a JAR, then a ZIP holding the script, inside a ZIP. The
+  // JAR is analysed at the second level, the script read at the third,
+  // after it, through the scan's archive budget. The second: ZIP members
+  // that declare 4 MiB and unpack to 33 (zeros): each read is refused past
+  // the 32 MiB per-file cap and charges what it unpacked, so its load's
+  // archive budget (256 MiB) is spent after eight of them.
+  const JAR = fs.readFileSync(path.join(REPO_ROOT, 'examples/java/example.jar'));
+  const jarZip = () => zip([
+    ['A.zip', zip([['j0.jar', JAR, { store: true }], ['zy-notes.zip', zip([['zy.dat', Buffer.concat([VBS, Buffer.alloc(3 << 20, 0x20)])]])]])],
+    ['n.txt', 'notes\n'],
+  ]);
+  const lyingZip = () => {
+    const body = require('node:zlib').deflateRawSync(Buffer.alloc(33 << 20));
+    return forge(Array.from({ length: 12 }, (_, i) => ({
+      name: 'l' + String(i).padStart(2, '0') + '.bin', data: Buffer.alloc(0), body, lusize: 4 << 20, cusize: 4 << 20,
+    })));
+  };
+  // The shown file's scan's own budgets; the budgets the last load took.
+  const scanBudgets = (page: Page) => page.evaluate(() => {
+    const b = (window as any).app.findings.inner._budgets;
+    return { entries: b.archive.entries, bytes: b.archive.bytes, decoded: b.decode.used };
+  });
+  const loadBudgets = (page: Page) => page.evaluate(() => {
+    const L = (window as any).__loadBudgets;
+    return { entries: L.archive.entries, bytes: L.archive.bytes, decoded: L.decode.used };
+  });
+  // Records the budgets a load takes: what is on the App after its reset.
+  const watchLoads = (page: Page) => page.evaluate(() => {
+    const w = window as any;
+    const reset = w.app._resetNavStack;
+    w.app._resetNavStack = function (...a: any[]) {
+      const r = reset.apply(this, a);
+      w.__loadBudgets = { archive: this._archiveBudget, decode: this._decodeBudget };
+      return r;
+    };
+  });
+
+  test('a file opened while the scan is inside an analysis neither resets nor holds the scan\'s budgets: both files end as undisturbed', async ({ page }) => {
+    test.setTimeout(300_000);
+    const first = jarZip();
+    const second = lyingZip();
+    await watchLoads(page);
+    await open(page, 'J.zip', first);
+    await done(page);
+    const ref1 = await report(page);
+    expect(JSON.parse(ref1).root.severity).toBe('critical');
+    const refScan = await scanBudgets(page);
+    expect(refScan.bytes).toBeGreaterThan(3 << 20);
+
+    await gotoBundle(page);
+    await watchLoads(page);
+    await open(page, 'B.zip', second);
+    await done(page);
+    const ref2 = await report(page);
+    const refLoad = await loadBudgets(page);
+    expect(refLoad.bytes).toBeGreaterThan(256 << 20);
+
+    await gotoBundle(page);
+    await watchLoads(page);
+    // The JAR's analysis holds once it is done, still inside its call
+    // (the scan's budgets lent to the page); the second file's scan holds
+    // at its third file until the first's run has returned.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__holdJar = true;
+      const run = w.RenderRoute.run;
+      w.RenderRoute.run = async function (file: any, ...rest: any[]) {
+        const r = await run.call(this, file, ...rest);
+        const ctx = rest[1];
+        if (w.__holdJar && ctx && ctx._headless && /\.jar$/.test((file && file.name) || '')) {
+          w.__holdJar = false;
+          w.__lent = { archive: w.app._archiveBudget, decode: w.app._decodeBudget };
+          await new Promise(res => { w.__release = res; });
+        }
+        return r;
+      };
+      const gate = w.app._innerScanGate;
+      w.app._innerScanGate = async function (scan: any) {
+        const top = scan.inner || scan.findings.inner;
+        if (w.__release && w.__firstInner && top !== w.__firstInner && top.items.length >= 2) {
+          const go = w.__release;
+          w.__release = null;
+          go();
+          const left = w.InnerScan.RUNS.get(w.__firstInner);
+          if (left) await left;
+        }
+        return gate.call(this, scan);
+      };
+    });
+    await open(page, 'J.zip', first);
+    await page.waitForFunction(() => !!(window as any).__lent, null, { timeout: 60_000 });
+    await page.evaluate(() => { const w = window as any; w.__firstInner = w.app.findings.inner; });
+    await open(page, 'B.zip', second);
+    await done(page);
+    expect(await page.evaluate(() => (window as any).__release === null)).toBe(true);
+    // The second file read as it reads undisturbed, on budgets of its own.
+    const unpacked = (r: string) => JSON.parse(r).root.detections.map((d: any) => d.text).filter((t: string) => /budget/.test(t));
+    const got2 = await report(page);
+    expect.soft(unpacked(got2)).toEqual(unpacked(ref2));
+    expect.soft(got2).toBe(ref2);
+    expect.soft(await loadBudgets(page)).toEqual(refLoad);
+    expect.soft(await page.evaluate(() => {
+      const w = window as any;
+      return w.__loadBudgets.archive === w.__lent.archive || w.__loadBudgets.decode === w.__lent.decode;
+    })).toBe(false);
+    // The first, shown again: as undisturbed, its scan's budgets too.
+    const id = await page.evaluate(() => (window as any).app.workspace.entries.find((e: any) => e.name === 'J.zip').id);
+    await page.evaluate((id) => (window as any).app._switchWorkspaceEntry(id), id);
+    await done(page);
+    const got1 = await report(page);
+    expect.soft(JSON.parse(got1).root.severity).toBe('critical');
+    expect.soft(got1).toBe(ref1);
+    const scan = await scanBudgets(page);
+    expect.soft([scan.entries, scan.bytes]).toEqual([refScan.entries, refScan.bytes]);
+    expect.soft(scan.decoded).toBeGreaterThanOrEqual(refScan.decoded);
   });
 
   test('a file hidden behind other workspace views and shown again ends as undisturbed', async ({ page }) => {
