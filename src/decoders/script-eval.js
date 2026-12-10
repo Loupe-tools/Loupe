@@ -1090,7 +1090,12 @@ const ScriptEval = (() => {
   // The files the script writes are kept by the evaluator as its
   // variables are (`fs`: a branch that may not run writes a file that
   // may be there; two that write it differently leave it one of the
-  // two), by their path as Windows reads one (`key`).
+  // two), by their path as Windows reads one (`key`). A delete, a move,
+  // a rename or a write acts on them, by FileSystemObject or by cmd.exe's
+  // `del`, `ren`, `move` and `copy` (`launch`: for sure only when the
+  // script waits for the command); one at a path that cannot be told
+  // apart from a file's (a part not known) may have acted on that file
+  // (`alikeKeys`).
   //
   // Everything here is the script's data. Each kind of thing kept has a
   // cap of its own (effects of a kind, needs of a kind, origins of a

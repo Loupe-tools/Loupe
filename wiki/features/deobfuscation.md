@@ -60,7 +60,7 @@ For JScript run by Windows Script Host, Loupe also follows what the script does 
 - A part of an argument Loupe cannot know is written `…`, or by what it stands for: `%TEMP%`, `[one of: …]` for an address picked from a list.
 - **Download and run** is said only where Loupe followed the answer from the request to what runs it. A script that fetches and only shows or compares the answer gets no such finding.
 - **What only depends on the answer is not the answer:** its length, a test on it, a number read from it, or a choice among fixed commands. Neither is the answer given to a fixed program as an argument, such as `notepad` or `del` with the saved file's path.
-- **Files follow the script:** a file deleted, moved or written again is no longer the answer; one written in a branch may be there.
+- **Files follow the script:** a file deleted, moved, renamed or written again, by the script or by cmd.exe's `del`, `ren`, `move` and `copy`, is no longer the answer; one written in a branch may be there.
 - A call in a function nothing calls is listed but never counted as run. Windows Script Host never calls `onload`, nor an asynchronous request's handler unless the script waits.
 - Loupe never sends the request. Whoever does is seen by the server, which may answer with a decoy.
 - The objects followed: `MSXML2.XMLHTTP`, `WinHttp.WinHttpRequest`, `ADODB.Stream`, `WScript.Shell`, `Scripting.FileSystemObject`, `Shell.Application`, WMI's `Win32_Process` and `GetObject("script:…")`, under any version of their names.

@@ -102,8 +102,8 @@ What a JScript evaluation records of the calls that reach outside the script, pe
 | `FILE_TEXT` | 4 MiB | What the files a script writes hold, in all, charged to its memory |
 | `ARG_CHARS` | 2,048 | Characters of one argument shown, cut with `…` |
 | `TEXT_ROOM` | 128 Ki characters of each kind | All texts of one kind of call or need; past it each new one is cut to 64 |
-| `ORIGINS_MAX` | 8 | Sources one unknown value is followed back to |
-| `STATEMENTS_MAX` | 4 | **Download and run** findings from one run |
+| `ORIGINS_MAX` | 8 | Sources one unknown value is followed back to, the answers to requests first |
+| `STATEMENTS_MAX` | 4 | **Download and run** findings from one run; the rest are counted |
 
 - Every record charges the evaluation's steps.
 - A cap never silences a flow it followed: past one, the request or file still stands for what it is, the **Evaluation** facts give the counts, and a note says the list is cut.
