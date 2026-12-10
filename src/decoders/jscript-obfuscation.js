@@ -3690,6 +3690,8 @@ const JsEval = (() => {
           k = target.computed ? this.ev(target.prop, scope) : target.prop.v;
         }
         if (ivZero(k)) k = 0;
+        // (`null[k] = v`, whatever `k` is: the engine throws.)
+        if (o === null || o === undefined) this.nullRef();
         if (lostObj(o)) this.intoLost(o, [v]);
         if (unkKey(k)) {
           if (lostObj(k)) this.convLost();
@@ -3700,8 +3702,9 @@ const JsEval = (() => {
           if (st && lostObj(o)) { this.lostFrom(o, [st, { a: [v], p: null }]); o.holes = true; if (o.a === undefined && !(st.a && st.a.length) && !(st.p && st.p.size) && this.realO(this.oOf(v))) o.pure = true; }
           return;
         }
-        // (A write through a value not known: not followed.)
-        if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.convMaybe(k); return; }
+        // (A write through a value not known: not followed. It may be
+        // `null`: the write may throw.)
+        if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.mayThrow(); this.convMaybe(k); return; }
         this.setProp(o, k, v);
       }
     }
@@ -4693,6 +4696,8 @@ const JsEval = (() => {
         // item, or none: only maybe what it was given, `holes`.)
         return this.tag(lo ? (!lo.pure ? this.computed(node, lo.o) : lo.holes ? this.tag(unk(node), this.world.maybe(this.world.derive(lo.o))) : this.derived(node, lo.o)) : this.derived(node, o.o), ko);
       }
+      // (`null[k]`, whatever `k` is: the engine throws.)
+      if (o === null || o === undefined) this.nullRef();
       if (unkKey(k)) {
         if (lostObj(k)) this.convLost();
         // (Read at a place not known: from where that place came from,
