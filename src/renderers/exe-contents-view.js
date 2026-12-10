@@ -9,8 +9,9 @@
 //   ExeContentsView.section(contents, r, opts)   the card, built with the
 //       host renderer's own helpers (`r._renderSection`, `r._buildTable`).
 //       `opts.members` are its InnerFiles entries (source 'resource',
-//       'overlay', or 'sevenz': a 7-Zip self-extractor's configuration
-//       block and archive); `opts.bytes` the file, from which a member too large for
+//       'overlay', 'sevenz': a 7-Zip self-extractor's configuration
+//       block and archive, or 'nsis': an NSIS installer's script and
+//       files); `opts.bytes` the file, from which a member too large for
 //       the contents scan is still opened whole.
 //
 // Text from the file goes in through textContent only.
@@ -76,8 +77,9 @@ const ExeContentsView = (() => {
     if (!list.length && !notListed.length) return null;
     const box = document.createElement('div');
     let anchor = null;
-    const by = Object.keys(c.counts || {}).filter(k => k !== 'resource' && k !== 'overlay' && k !== 'sevenz' && c.counts[k]);
-    const sfx = c.counts && c.counts.sevenz ? ' Of them, ' + fmt(c.counts.sevenz) + ' come from its self-extractor (its configuration block and the files of its archive).' : '';
+    const by = Object.keys(c.counts || {}).filter(k => k !== 'resource' && k !== 'overlay' && k !== 'sevenz' && k !== 'nsis' && c.counts[k]);
+    const sfx = (c.counts && c.counts.sevenz ? ' Of them, ' + fmt(c.counts.sevenz) + ' come from its self-extractor (its configuration block and the files of its archive).' : '')
+      + (c.counts && c.counts.nsis ? ' Of them, ' + fmt(c.counts.nsis) + ' come from its NSIS installer (its script, the files it installs and the uninstaller it writes).' : '');
     const others = by.length ? ' Its other readers list ' + by.map(k => fmt(c.counts[k]) + ' from the ' + ((typeof ExeContents !== 'undefined' && ExeContents.SOURCE_LABEL[k]) || k)).join(', ') + ' (their cards).' : '';
     if (list.length) {
       box.appendChild(note(fmt(list.length) + ' file' + (list.length === 1 ? '' : 's') + ' the program carries in its resources or past its image. Each is analysed by its bytes; click one to open it.' + sfx + others));

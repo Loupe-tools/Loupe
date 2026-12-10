@@ -1,0 +1,77 @@
+{
+ "files": [
+  {
+   "path": "$INSTDIR/example.manifest",
+   "sha256": "c8ae4de1250be0721fb1c5ee07e386b4bbe0ced254458db8765cd5d196fb02d0",
+   "size": 3142
+  },
+  {
+   "path": "$INSTDIR/empty.txt",
+   "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "size": 0
+  },
+  {
+   "path": "$INSTDIR/docs/example.appinstaller",
+   "sha256": "c187bf8259e9ad0cb6c6370e00d0dbe5d3af5fb6eaf98838ae964dcb7c513f48",
+   "size": 1537
+  },
+  {
+   "path": "$INSTDIR/docs/more/license-head.txt",
+   "sha256": "680dd85ad58cbe0ea5e1c67510dc8dcc449d87000060ee07840e799a80346fc3",
+   "size": 1500
+  },
+  {
+   "path": "$INSTDIR/copy/renamed.manifest",
+   "sha256": "c8ae4de1250be0721fb1c5ee07e386b4bbe0ced254458db8765cd5d196fb02d0",
+   "size": 3142
+  }
+ ],
+ "payloads": {
+  "bzip2-ansi": {
+   "stub": 116736
+  },
+  "bzip2-solid-ansi": {
+   "stub": 117248
+  },
+  "bzip2-solid-unicode": {
+   "stub": 119296
+  },
+  "bzip2-unicode": {
+   "stub": 118272
+  },
+  "lzma-ansi": {
+   "stub": 117248
+  },
+  "lzma-solid-amd64": {
+   "stub": 132096
+  },
+  "lzma-solid-ansi": {
+   "stub": 118272
+  },
+  "lzma-solid-unicode": {
+   "stub": 119808
+  },
+  "lzma-unicode": {
+   "stub": 119296
+  },
+  "stored-ansi": {
+   "stub": 117760
+  },
+  "zlib-ansi": {
+   "stub": 117760
+  },
+  "zlib-solid-ansi": {
+   "stub": 118272
+  },
+  "zlib-solid-unicode": {
+   "stub": 120320
+  },
+  "zlib-unicode": {
+   "stub": 119296
+  }
+ },
+ "registry": {
+  "hex": "4c6f757065",
+  "path": "[registry data]/HKCU/Software/Loupe vector/Bytes"
+ }
+}

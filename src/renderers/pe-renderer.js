@@ -2078,7 +2078,13 @@ class PeRenderer {
         }
         if (pe.installerType) {
           const v = pe.installerVersion ? ` ${this._esc(pe.installerVersion)}` : '';
-          parts.push(`<div>📦 <strong>${this._esc(pe.installerType)}${v} installer</strong> — its payload is not unpacked (the wrapper card says where it is)</div>`);
+          // Whether a reader unpacked it: the wrapper's own words.
+          const ws = (this._findings && this._findings.exeInfo && this._findings.exeInfo.wrappers) || [];
+          const w = ws.find(x => x && (x.kind === 'nsis' || x.kind === 'inno'));
+          const said = w && w.unpacked === 'yes' ? 'its payload is unpacked: its files and its script are files inside it'
+            : w && w.unpacked === 'partly' ? 'its payload is unpacked in part (the wrapper card says what was not)'
+              : 'its payload is not unpacked (the wrapper card says where it is)';
+          parts.push(`<div>📦 <strong>${this._esc(pe.installerType)}${v} installer</strong> — ${this._esc(said)}</div>`);
         }
         if (pe.isGoBinary) {
           const bits = GoView.badge(pe.goBuildInfo).map(b => `<span class="doc-meta-tag">${this._esc(b)}</span>`);
@@ -2328,6 +2334,15 @@ class PeRenderer {
         }
       }
 
+      // ── An NSIS installer's script (src/renderers/nsis-view.js) ──
+      try {
+        const ns = this._findings && this._findings.exeInfo && this._findings.exeInfo.nsis;
+        if (ns && typeof NsisView !== 'undefined') {
+          const script = (this._findings._innerFiles || []).find(e => e && e.source === 'nsis' && e.nsisScript);
+          for (const c of NsisView.sections(ns, this, { script })) wrap.appendChild(c);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
+
       // ── Which wrapper it is (src/renderers/exe-wrappers-view.js) ──
       try {
         const info = this._findings && this._findings.exeInfo;
@@ -2342,7 +2357,7 @@ class PeRenderer {
       try {
         const info = this._findings && this._findings.exeInfo;
         if (info && typeof ExeContentsView !== 'undefined') {
-          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay' || e.source === 'sevenz'));
+          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay' || e.source === 'sevenz' || e.source === 'nsis'));
           const card = ExeContentsView.section(info.contents, this, { members, bytes });
           if (card) wrap.appendChild(card);
         }
@@ -2519,6 +2534,34 @@ class PeRenderer {
   // is not the signature. Returns null when there is no directory;
   // { bad, start, end } saying what is wrong when there is no table or no
   // signature in its first entry; else { start, end, sig }.
+  // The parts of `ranges` ([start, end) pairs) that none of `cut` covers
+  // (both in file order; `cut` merged).
+  static _rangesMinus(ranges, cut) {
+    const out = [];
+    for (const [s, e] of ranges) {
+      let at = s;
+      for (const [a, b] of cut) {
+        if (b <= at || a >= e) continue;
+        if (a > at) out.push([at, Math.min(a, e)]);
+        at = Math.max(at, b);
+        if (at >= e) break;
+      }
+      if (at < e) out.push([at, e]);
+    }
+    return out;
+  }
+
+  // Shannon entropy (bits a byte) of the bytes of `ranges`, taken as one.
+  static _entropyOf(bytes, ranges) {
+    const f = new Float64Array(256);
+    let n = 0;
+    for (const [s, e] of ranges) { for (let i = s; i < e; i++) f[bytes[i]]++; n += e - s; }
+    if (!n) return 0;
+    let h = 0;
+    for (let i = 0; i < 256; i++) if (f[i]) { const p = f[i] / n; h -= p * Math.log2(p); }
+    return h;
+  }
+
   _certTableAt(pe, bytes, oStart) {
     const dd = pe && pe.dataDirectories ? pe.dataDirectories[4] : null;
     if (!dd || !(dd.rva > 0) || !(dd.size > 0)) return null;
@@ -3624,6 +3667,9 @@ class PeRenderer {
       interestingStrings: [],
       peInfo: null,
     };
+    // A high-entropy overlay that is an NSIS installer's payload: rated
+    // once its reader has run (below), unless it unpacked it whole.
+    let pendingOverlay = null;
 
     try {
       const pe = this._parse(bytes);
@@ -4219,6 +4265,16 @@ class PeRenderer {
           findings.metadata['Overlay Size'] = overlaySize.toLocaleString() + ' bytes';
           findings.metadata['Overlay Entropy'] = overlayEntropy.toFixed(3);
           if (overlayMagic) findings.metadata['Overlay Magic'] = overlayMagic.label;
+          // An NSIS installer's payload where the overlay starts is high
+          // entropy because it is compressed: whether that rates waits for
+          // its reader (src/exe-contents.js, after this analysis), and is
+          // judged then on the bytes of `ranges` its reader did not read.
+          const nsisAt = (pe.wrappers || []).find(w => w.kind === 'nsis' && w.payload && w.payload.offset >= oStart && w.payload.offset < oStart + 4096);
+          const rateOverlay = (label, ioc, ranges) => {
+            if (nsisAt) { pendingOverlay = { label, ioc, ranges }; return; }
+            _bumpRisk(label, 2, 'high', 'overlay');
+            pushIOC(findings, ioc);
+          };
           if (besideSize) {
             const part = new Uint8Array(besideSize);
             let q = 0;
@@ -4228,14 +4284,13 @@ class PeRenderer {
             const magic = BinaryOverlay.sniffMagic(bytes.subarray(beside[0][0], Math.min(beside[0][1], beside[0][0] + 32)));
             const where = beside.map(([s, e]) => (e - s).toLocaleString() + ' B at ' + s).join(', ');
             if (pct > 10 && ent > 7.2 && !magic) {
-              _bumpRisk(`Large high-entropy data beside the Authenticode signature (${besideSize.toLocaleString()} B, ${pct.toFixed(1)}% of file, entropy ${ent.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, 2, 'high', 'overlay');
-              pushIOC(findings, {
+              rateOverlay(`Large high-entropy data beside the Authenticode signature (${besideSize.toLocaleString()} B, ${pct.toFixed(1)}% of file, entropy ${ent.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, {
                 type: IOC.PATTERN,
                 value: `High-entropy overlay [T1027.002]`,
                 severity: 'high',
                 note: `Data past the sections that is not the signature (${where}), ${pct.toFixed(1)}%, entropy ${ent.toFixed(2)}, no recognised magic`,
                 _noDomainSibling: true,
-              });
+              }, beside);
             } else if (magic) {
               findings.metadata['Overlay Type'] = `${magic.label} beside the Authenticode signature`;
             }
@@ -4269,14 +4324,13 @@ class PeRenderer {
             const explained = (pe.wrappers || []).find(w => w.payload && w.family !== 'toolchain' && w.payload.offset >= oStart && w.payload.offset < oStart + 4096);
             if (large && highEntropy && unrecognised) {
               const what = explained ? `the ${explained.label}'s payload${explained.payload.method ? ' (' + explained.payload.method + ')' : ''}, not unpacked` : 'no recognised container magic — likely packed / encrypted payload';
-              _bumpRisk(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% of file, entropy ${overlayEntropy.toFixed(2)}): ${what}`, 2, 'high', 'overlay');
-              pushIOC(findings, {
+              rateOverlay(`Large high-entropy overlay (${overlaySize.toLocaleString()} B, ${overlayPct.toFixed(1)}% of file, entropy ${overlayEntropy.toFixed(2)}): ${what}`, {
                 type: IOC.PATTERN,
                 value: `High-entropy overlay [T1027.002]`,
                 severity: 'high',
                 note: `Appended payload: ${overlaySize.toLocaleString()} B (${overlayPct.toFixed(1)}%), entropy ${overlayEntropy.toFixed(2)}, ${explained ? 'the ' + explained.label + '\'s payload' : 'no recognised magic'}`,
                 _noDomainSibling: true,
-              });
+              }, [[oStart, bytes.length]]);
             } else if (overlayMagic) {
               findings.metadata['Overlay Type'] = `Appended ${overlayMagic.label}`;
             }
@@ -4641,6 +4695,48 @@ class PeRenderer {
         claims: (opts && opts.claims) || [],
         wrappers: pe && Array.isArray(pe.wrappers) ? pe.wrappers : null,
       });
+    }
+    // The high-entropy overlay an NSIS payload starts: judged on the bytes
+    // of it the installer's reader did not read (what it claimed, taken out
+    // of the program's listing: `exeInfo.nsis.taken`), as the overlay is
+    // judged: more than a tenth of the file, entropy over 7.2, no
+    // recognised magic. Bytes it read are the installer's files; bytes
+    // outside them (appended after its payload, left in a block, past a
+    // stream's end) are rated as any overlay. Its reader's claims not
+    // taken, the overlay is rated as it is.
+    if (pendingOverlay) {
+      const n = findings.exeInfo && findings.exeInfo.nsis;
+      const taken = n && Array.isArray(n.taken) ? n.taken : null;
+      const rate = (label, ioc) => {
+        findings.riskScore = (findings.riskScore || 0) + 2;
+        (findings.autoExec = Array.isArray(findings.autoExec) ? findings.autoExec : []).push(label);
+        if (typeof pushRiskReason === 'function') pushRiskReason(findings, { label, delta: 2, severity: 'high', category: 'overlay', source: 'pe' });
+        pushIOC(findings, ioc);
+        if (typeof BinaryClass !== 'undefined') escalateRisk(findings, BinaryClass.tierFromEvidence(findings.riskReasons).tier);
+      };
+      if (!taken) rate(pendingOverlay.label, pendingOverlay.ioc);
+      else {
+        const left = PeRenderer._rangesMinus(pendingOverlay.ranges || [], taken);
+        const size = left.reduce((k, [a, b]) => k + b - a, 0);
+        if (!size) findings.metadata['Overlay Type'] = 'the NSIS installer\'s payload, read by its reader: its files and its script are files inside it';
+        else {
+          const ent = PeRenderer._entropyOf(bytes, left);
+          const pct = (size / Math.max(1, bytes.length)) * 100;
+          const magic = typeof BinaryOverlay !== 'undefined' ? BinaryOverlay.sniffMagic(bytes.subarray(left[0][0], Math.min(left[0][1], left[0][0] + 32))) : null;
+          const where = left.slice(0, 4).map(([a, b]) => (b - a).toLocaleString() + ' B at ' + a).join(', ') + (left.length > 4 ? ', …' : '');
+          if (pct > 10 && ent > 7.2 && !magic) {
+            rate(`Large high-entropy data past the image that the NSIS installer's reader did not read (${size.toLocaleString()} B, ${pct.toFixed(1)}% of file, entropy ${ent.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, {
+              type: IOC.PATTERN,
+              value: 'High-entropy overlay [T1027.002]',
+              severity: 'high',
+              note: `Bytes past the image outside what the NSIS installer's reader read (${where}), ${pct.toFixed(1)}%, entropy ${ent.toFixed(2)}, no recognised magic`,
+              _noDomainSibling: true,
+            });
+          } else {
+            findings.metadata['Overlay Type'] = 'the NSIS installer\'s payload, read by its reader, and ' + size.toLocaleString() + ' bytes past the image it did not read' + (magic ? ' (' + magic.label + ')' : '');
+          }
+        }
+      }
     }
 
     // Stash for render(): the shared _loadFile path calls analyzeForSecurity()
