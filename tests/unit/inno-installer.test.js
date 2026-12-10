@@ -400,6 +400,15 @@ test('the Pascal script: tables that refer outside or to themselves, unknown ins
   r = run(B.ifps({ procs: [{ code: many, name: 'F' }] }));
   assert.deepEqual(Array.from(r.strings), ['same']);
   assert.equal(r.nStrings, 5000);
+  // Procedures past what is listed: a stop, before anything is kept.
+  r = run(B.ifps({ nProcs: 100000, procs: [] }));
+  assert.equal(r.ok, false);
+  // Calls and strings past what the listing keeps: cut, counted, said.
+  const tiny = Buffer.concat(Array.from({ length: 300000 }, () => B.op.call(0)));
+  r = run(B.ifps({ procs: [{ ext: true, name: 'X' }, { code: tiny, name: 'F' }] }));
+  assert.equal(r.ok, true);
+  assert.equal(r.eventsCut, true);
+  assert.equal(r.procs[1].events.length, 262144);
   // A clock already spent stops the walk, and says so.
   const big = Buffer.concat(Array.from({ length: 20000 }, (_, i) => B.op.push(B.op.ustr(0, 's' + i))));
   r = InnoInstaller.ifps(B.ifps({ procs: [{ code: big, name: 'F' }] }), { deadline: 1 });

@@ -86,8 +86,12 @@
 //     is checked against what the bytes left could hold before a loop.
 //   • Memory is bounded by what is kept: each value at most VALUE_CHARS
 //     characters (a file's name PATH_CHARS), NAME_CHARS in all; FACT_ROWS
-//     entries a kind in the facts (counts exact); MAX_ENTRIES files; the
-//     listing INNO_SCRIPT_CHARS characters, joined every LINES_FLAT lines.
+//     entries a kind in the facts (counts exact); MAX_ENTRIES files, and
+//     the file locations those name (the others are read past); the
+//     listing INNO_SCRIPT_CHARS characters, joined every LINES_FLAT lines;
+//     of the Pascal script, IFPS_ITEMS types or procedures (more is a
+//     stop), IFPS_EVENTS calls and strings for its listing, its distinct
+//     strings once each (a repeat is the first's instance).
 //   • The Pascal script's walks of a load share one clock, INNO_SCRIPT_MS,
 //     kept on the top of the decode budget's chain (as the NSIS reader's
 //     script clock is); a walk reads it every 256 instructions.
@@ -490,30 +494,33 @@ const InnoInstaller = (() => {
     return out;
   }
 
-  // The second block: the file locations, all of them, as numbers.
-  function walkLocations(d, lay, n) {
+  // The second block: the file locations, each read past by its size;
+  // those `needed` names (the locations a listed file reads, at most
+  // MAX_ENTRIES) kept as numbers. { locs: Map(index → location), n, left }.
+  function walkLocations(d, lay, n, needed) {
     const R = lay.rec('FileLocationEntry');
     if (!R) throw new Damage('no layout for file locations');
     if (n < 0) throw new Damage('a negative count of file locations');
     if (R.size > 0 && n > d.length / R.size) throw new Damage('it declares ' + fmt(n) + ' file locations, more than its ' + fmt(d.length) + ' bytes could hold');
-    const cur = new Cur(d, lay.unicode);
     const sum = R.f.has('SHA256Sum') ? 'SHA256Sum' : R.f.has('SHA1Sum') ? 'SHA1Sum' : R.f.has('MD5Sum') ? 'MD5Sum' : null;
-    const locs = [];
-    for (let i = 0; i < n; i++) {
-      const base = cur.p;
-      cur.need(R.size);
-      cur.p += R.size;
-      const fl = setNames(d, base, R, 'Flags');
-      const sf = sum ? R.f.get(sum) : null;
-      locs.push({
-        first: signed(num(d, base, R, 'FirstSlice')), last: signed(num(d, base, R, 'LastSlice')),
-        start: num(d, base, R, 'StartOffset'), sub: num(d, base, R, 'ChunkSuboffset'),
-        size: num(d, base, R, 'OriginalSize'), csize: num(d, base, R, 'ChunkCompressedSize'),
-        sum: sf ? { kind: sum === 'SHA256Sum' ? 'SHA-256' : sum === 'SHA1Sum' ? 'SHA-1' : 'MD5', hex: hex(d, base + sf.off, base + sf.off + sf.size) } : null,
-        filter: hasFlag(fl, 'CallInstructionOptimized'), encrypted: hasFlag(fl, 'ChunkEncrypted'), compressed: hasFlag(fl, 'ChunkCompressed'),
-      });
+    const sf = sum ? R.f.get(sum) : null;
+    const locs = new Map();
+    if (n * R.size > d.length) throw SHORT;
+    if (needed) {
+      for (const i of needed) {
+        if (!(i >= 0 && i < n)) continue;
+        const base = i * R.size;
+        const fl = setNames(d, base, R, 'Flags');
+        locs.set(i, {
+          first: signed(num(d, base, R, 'FirstSlice')), last: signed(num(d, base, R, 'LastSlice')),
+          start: num(d, base, R, 'StartOffset'), sub: num(d, base, R, 'ChunkSuboffset'),
+          size: num(d, base, R, 'OriginalSize'), csize: num(d, base, R, 'ChunkCompressedSize'),
+          sum: sf ? { kind: sum === 'SHA256Sum' ? 'SHA-256' : sum === 'SHA1Sum' ? 'SHA-1' : 'MD5', hex: hex(d, base + sf.off, base + sf.off + sf.size) } : null,
+          filter: hasFlag(fl, 'CallInstructionOptimized'), encrypted: hasFlag(fl, 'ChunkEncrypted'), compressed: hasFlag(fl, 'ChunkCompressed'),
+        });
+      }
     }
-    return { locs, left: cur.left };
+    return { locs, n, left: d.length - n * R.size };
   }
 
   // ── Inno's call-instruction filter (Compression.Base.pas
@@ -554,6 +561,10 @@ const InnoInstaller = (() => {
   // exported, their name), its variables. Each internal procedure's
   // bytecode is walked once, front to back, for the calls it makes and the
   // string constants it holds; nothing follows a jump.
+  // Types or procedures of a compiled script Loupe lists, and the calls
+  // and strings it keeps for its listing (every procedure together).
+  const IFPS_ITEMS = 65536;
+  const IFPS_EVENTS = 262144;
   const BT = { U8: 1, S8: 2, U16: 3, S16: 4, U32: 5, S32: 6, SINGLE: 7, DOUBLE: 8, EXTENDED: 9, STRING: 10, RECORD: 11, ARRAY: 12, POINTER: 13, PCHAR: 14, RESPTR: 15, VARIANT: 16, S64: 17, CHAR: 18, WSTRING: 19, WCHAR: 20, PROCPTR: 21, STATICARRAY: 22, SET: 23, CURRENCY: 24, CLASS: 25, INTERFACE: 26, NOTIFYVARIANT: 27, USTRING: 28, U64: 29 };
   function ifps(code, opts) {
     const b = code;
@@ -572,6 +583,8 @@ const InnoInstaller = (() => {
       const nTypes = rd32(), nProcs = rd32(), nVars = rd32(), main = rd32(); rd32();
       // Each type, procedure and variable takes at least one byte.
       if (nTypes > b.length || nProcs > b.length || nVars > b.length) { res.error = 'its compiled script declares more types, procedures or variables than its ' + fmt(b.length) + ' bytes could hold'; return res; }
+      // What is kept of each type and procedure is bounded by count.
+      if (nTypes > IFPS_ITEMS || nProcs > IFPS_ITEMS) { res.error = 'its compiled script declares ' + fmt(Math.max(nTypes, nProcs)) + ' types or procedures, more than the ' + fmt(IFPS_ITEMS) + ' Loupe lists'; return res; }
       const base = [];
       const attrs = () => {
         const n = rd32();
@@ -670,13 +683,23 @@ const InnoInstaller = (() => {
       let strChars = 0, insns = 0;
       const maxStr = o.maxStrings || 4096;
       const strCap = o.stringChars || 1024 * 1024;
+      // A string kept once (its first instance stands for every repeat).
       const keepStr = (s) => {
         res.nStrings++;
-        if (seen.has(s)) return;
-        if (strings.length >= maxStr || strChars + s.length > strCap) { res.stringsCut = true; return; }
+        if (seen.has(s)) return strings[seen.get(s)];
+        if (strings.length >= maxStr || strChars + s.length > strCap) { res.stringsCut = true; return null; }
         seen.set(s, strings.length);
         strings.push(s);
         strChars += s.length;
+        return s;
+      };
+      // Events (a call, a string) kept for the listing, every procedure
+      // together.
+      let events = 0;
+      const keepEvent = (ev, e) => {
+        if (events >= IFPS_EVENTS) { res.eventsCut = true; return; }
+        events++;
+        ev.push(e);
       };
       for (let i = 0; i < procs.length; i++) {
         const pr = procs[i];
@@ -693,7 +716,7 @@ const InnoInstaller = (() => {
           if (vt === 2 || vt === 3) { if (q2 + 4 > end) throw SHORT; q2 += 4; return; }
           if (vt !== 1) throw new Damage('an operand of an unknown kind (' + vt + ')');
           if (prm >= base.length) throw new Damage('a constant of an unknown type');
-          q2 = constant(prm, base, q2, b, (s) => { keepStr(s); if (ev.length < (o.eventsPerProc || 2048)) ev.push(['str', s]); }, end, o.wide64);
+          q2 = constant(prm, base, q2, b, (s) => { const k = keepStr(s); keepEvent(ev, ['str', k === null ? s : k]); }, end, o.wide64);
         };
         try {
           while (q2 < end) {
@@ -708,7 +731,7 @@ const InnoInstaller = (() => {
                 if (q2 + 4 > end) throw SHORT;
                 const k = u32(b, q2); q2 += 4;
                 const target = k < procs.length ? procs[k].label : 'procedure ' + k;
-                if (ev.length < (o.eventsPerProc || 2048)) ev.push(['call', target, k < procs.length && procs[k].ext]);
+                keepEvent(ev, ['call', target, k < procs.length && procs[k].ext]);
                 break;
               }
               case 6: case 11: case 18: case 25: case 26: if (q2 + 4 > end) throw SHORT; q2 += 4; break;
@@ -919,7 +942,7 @@ const InnoInstaller = (() => {
     // order; the file's bytes, the filter, the checksum; at the chunk's
     // last file, the chunk's end.
     async _file(item, path, limit, ctl) {
-      const loc = this.m.locs[item.loc];
+      const loc = this.m.locs.get(item.loc);
       const ch = this.m.chunks.get(item.chunk);
       if (loc.size > limit) throw InnerFiles.stop('size', fmt(loc.size) + ' bytes, over the ' + Codecs.fmtSize(limit) + ' read here');
       const dead = this.dead.get(item.chunk);
@@ -1110,6 +1133,7 @@ const InnoInstaller = (() => {
       }
       if (pr.stopped) lines.add('  ; its listing stops here: ' + pr.stopped);
     }
+    if (res.eventsCut) lines.add('; the calls and strings of later functions are not listed: past the ' + fmt(IFPS_EVENTS) + ' Loupe keeps of a script');
     if (res.timed) lines.add('; the listing of the script stops here: the script walks of this load had their ' + fmt(lim('INNO_SCRIPT_MS', 2000)) + ' ms');
   }
 
@@ -1184,7 +1208,7 @@ const InnoInstaller = (() => {
       try {
         const st = walkSetup(b1.data, lay, { keep, deadline: dl, line: null });
         let lc = null;
-        if (!b2.error) lc = walkLocations(b2.data, lay, st.nums.NumFileLocationEntries || 0);
+        if (!b2.error) lc = walkLocations(b2.data, lay, st.nums.NumFileLocationEntries || 0, null);
         return { st, lc, exact: st.left === 0 && (!lc || lc.left === 0) };
       } catch (e) {
         if (e === SHORT || e === LATE || e instanceof Damage) return { error: e === SHORT ? 'its entries run past the end of its block' : e === LATE ? 'out of time' : e.message };
@@ -1273,7 +1297,7 @@ const InnoInstaller = (() => {
       out.incomplete.push({ what: 'the Inno Setup installer\'s file locations were not read', why: b2.error + '; its files are not listed', severity: b2.limit ? 'info' : 'medium' });
     } else {
       try {
-        locs = walkLocations(b2.data, chosen, setup.nums.NumFileLocationEntries || 0);
+        locs = walkLocations(b2.data, chosen, setup.nums.NumFileLocationEntries || 0, new Set(setup.files.map(x => x.loc)));
         if (locs.left > 0) out.incomplete.push({ what: 'the Inno Setup installer\'s file locations hold bytes after the last one', why: fmt(locs.left) + ' bytes past what Setup reads of its second block', severity: 'medium' });
         if (b2.inputLeft > 0) out.incomplete.push({ what: 'the Inno Setup installer\'s setup data holds bytes after the end of its compressed stream', why: fmt(b2.inputLeft) + ' bytes in its second block that no decoder reads', severity: 'medium' });
         claim(b1.end, b2.readTo, 'the Inno Setup file locations');
@@ -1286,7 +1310,7 @@ const InnoInstaller = (() => {
       }
     }
     info.size = (b2.error ? b1.end : b2.end) - o0;
-    const model = { exe: null, locs: locs ? locs.locs : [], chunks: new Map(), dlls: [] };
+    const model = { exe: null, locs: locs ? locs.locs : new Map(), nLocs: locs ? locs.n : 0, chunks: new Map(), dlls: [] };
     const pay = new Payload(bytes, model, c);
     out.pay = pay;
 
@@ -1326,16 +1350,17 @@ const InnoInstaller = (() => {
     const used = [];
     let noData = 0, outside = 0, encrypted = 0, bad = 0;
     const locList = model.locs;
+    const nLocs = model.nLocs;
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       if (f.uninst || !(f.loc >= 0)) { noData++; continue; }
-      if (f.loc >= locList.length) { bad++; continue; }
-      const l = locList[f.loc];
+      if (f.loc >= nLocs || !locList.has(f.loc)) { bad++; continue; }
+      const l = locList.get(f.loc);
       if (!(t.off1 > 0) || l.first !== 0 || l.last !== 0) { outside++; continue; }
       used.push({ f, l, i });
     }
     info.external = noData;
-    if (bad) out.incomplete.push({ what: 'the Inno Setup installer\'s [Files] entries name locations it does not have', why: fmt(bad) + ' entries name a file location past the ' + fmt(locList.length) + ' its setup data holds: Setup cannot install them', severity: 'medium' });
+    if (bad) out.incomplete.push({ what: 'the Inno Setup installer\'s [Files] entries name locations it does not have', why: fmt(bad) + ' entries name a file location past the ' + fmt(nLocs) + ' its setup data holds: Setup cannot install them', severity: 'medium' });
     if (outside) {
       info.stops.push(fmt(outside) + ' files whose data is in disk slices outside this file (setup-*.bin)');
       out.incomplete.push({ what: 'files of the Inno Setup installer are not in this file', why: fmt(outside) + ' files lie in its disk slices (setup-*.bin files beside it), which Loupe does not have', severity: 'info' });
