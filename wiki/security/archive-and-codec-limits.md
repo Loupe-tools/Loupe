@@ -2,9 +2,11 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · **Archive and codec limits** · [Limits on what is read from programs](program-reader-limits.md) · [Readers on the page's thread](page-thread-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
+Parser Limits, in 7 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · **Archive and codec limits** · [Installer limits](installer-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · [Readers on the page's thread](page-thread-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
-A hostile archive tries to exhaust whatever opens it: kilobytes that unpack to gigabytes, a file list that never ends, data that takes minutes to decode. These limits bound Loupe's decoders, its readers of 7z, RAR 5, cabinet and damaged ZIP archives, and of self-extractor, NSIS and Inno Setup payloads.
+A hostile archive tries to exhaust whatever opens it: kilobytes that unpack to gigabytes, a file list that never ends, data that takes minutes to decode. These limits bound Loupe's decoders, its readers of 7z, RAR 5, cabinet and damaged ZIP archives, and of self-extractor payloads.
+
+NSIS and Inno Setup installers have [a page of their own](installer-limits.md); their files are decoded under these limits.
 
 The path of a file inside a 7z archive, the format with the most stages:
 
@@ -105,31 +107,6 @@ A 7-Zip self-extracting program carries a 7z archive and often a configuration b
 - A block the stub would refuse is named in the facts with the reason, not read.
 - The archive unpacked is the one the stub opens: the first, from the file's start, whose header checks out, even inside the program's image.
 
-## NSIS installers
-
-An NSIS installer keeps its script and strings in a compressed header block, and the files it installs in a data block. Loupe finds the payload where NSIS's own stub finds it, and decodes the header at once.
-
-| Constant | Value | What it bounds |
-|---|---|---|
-| `NSIS_HEADER_BYTES` | 16 MiB | The header block decoded |
-| `NSIS_HEADER_MS` | 5 s | Decoding it |
-| `NSIS_SCRIPT_MS` | 2 s | Walking the scripts of the opened file and every installer inside it: files first, then listings |
-| `NSIS_SCRIPT_CHARS` | 8,388,608 characters | One script listing kept |
-| `STRING_CHARS`, `STRING_WORK` (`nsis-installer.js`) | 8,192 / 262,144 characters | One string resolved, and the characters looked at for it |
-| `NAME_CHARS` (`nsis-installer.js`) | 2,097,152 characters | File names kept |
-| `MEMO_CHARS` (`nsis-installer.js`) | 4,194,304 characters | Strings kept for reuse |
-
-- At most `MAX_ENTRIES` files are listed. A list cut short by a cap or the clock leaves the payload listed as it is, beside its files.
-- A listing stopped by the clock still lists every file; a row and a line in the listing say where it stopped.
-- Its contents scan has a clock of its own, shared by every installer inside it.
-- The uninstaller's icon data is read as it comes; only the uninstaller itself is kept.
-- Nothing is decoded before a file is asked for. Bytes past a stream's end are flagged when the file read from it is read.
-- A solid stream's end is read with its last file, at most `INNER_MAX_FILE_BYTES` more. Data no instruction reads is noted as the stream passes it.
-- A solid stream no listed file is read from is not unpacked: its bytes are listed and rated like any other bytes past the program.
-- The script as a file inside is at most `INNER_TEXT_BYTES`, what the contents scan analyses of a text. Its last line says where it was cut.
-- A file is decoded only when the contents scan reaches it or you open it, under the decode budget, the archive budget and the scan's time limits.
-- A solid installer is one stream: it is decoded once, front to back, in the order its files lie.
-
 ## RAR 5 listing
 
 Loupe lists a RAR archive and reads only the files stored without compression, so these limits bound the listing.
@@ -184,22 +161,3 @@ Readers of Office documents are bounded the same way:
 | `MAX_ENTRIES` | 10,000 | Parts of a workbook: one with more is not read |
 | `MAX_PARTS` (`office-flat.js`) | 256 | Parts of an Office document saved as text |
 | `MAX_VBA_SOURCE` | 16 MiB | VBA macros carved from a compound file (`.doc`, `.xls`, `.msi`) whose directory cannot be read, 1 MiB per module |
-
-## Inno Setup installers
-
-The setup data is decoded at once; a chunk of files, once, when a file is asked for.
-
-| Constant | Value | What it bounds |
-|---|---|---|
-| `INNO_SETUP_BYTES` | 32 MiB | The setup data decoded |
-| `INNO_SETUP_MS` | 5 s | Decoding and reading it |
-| `INNO_SCRIPT_MS` | 2 s | Listing the Pascal scripts of the opened file and every installer inside it |
-| `INNO_SCRIPT_CHARS` | 8,388,608 characters | The listing and facts one Pascal script keeps |
-| `INNO_ENTRY_CHARS` | 1,048,576 characters | What one kind of entry keeps: `[Files]` four times this, minor kinds a quarter |
-
-- At most `MAX_ENTRIES` files are listed.
-- Each kind of entry has its own allowance, so cheap entries of one kind cannot crowd out `[Run]` or `[Registry]`.
-- An entry or a script past its allowance is not listed, and a row says how many were left out.
-- Values are whole in the listing; the card and the facts cut a long one and give its length.
-- An installer keeps one chunk's decoder at a time.
-

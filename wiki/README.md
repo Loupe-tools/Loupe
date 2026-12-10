@@ -44,7 +44,8 @@ The threat model, the limits and the CSP. The policy itself (supported versions,
 - [The MCP server (`dist/loupe-mcp.js`)](security/mcp-server-security.md): The Node build as a surface of its own: file-system scope, isolation, fencing, prompt injection.
 - [Parser limits](security/parser-limits.md): The limits every file is under: depth, sizes, counts and time, what is shown, and the heap-budget gate.
 - [Limits of the contents scan, the report and the tools](security/scan-and-tool-limits.md): The limits of the contents scan, the report, the scratchpad and the MCP server.
-- [Archive and codec limits](security/archive-and-codec-limits.md): The limits on the decompressors, on 7z, RAR 5 and cabinet reading, on self-extractors and NSIS and Inno Setup installers, and how a damaged ZIP is read.
+- [Archive and codec limits](security/archive-and-codec-limits.md): The limits on the decompressors, on 7z, RAR 5 and cabinet reading, on self-extractors, and how a damaged ZIP is read.
+- [Installer limits](security/installer-limits.md): The limits on reading NSIS and Inno Setup installers: their scripts, setup data, listings and files.
 - [Limits on what is read from programs](security/program-reader-limits.md): The limits on Java classes, .NET metadata, Python code, compiled AutoIt scripts, Go build info and the files an executable carries.
 - [Limits of the readers on the page's thread](security/page-thread-reader-limits.md): The counts that bound the `.ppt`, binary property list, e-mail and `.reg` readers, which no timer can stop.
 - [Script evaluator limits](security/script-evaluator-limits.md): The budgets of the VBScript / VBA, JScript, PowerShell and cmd.exe evaluators.
