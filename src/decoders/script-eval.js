@@ -1795,7 +1795,9 @@ const ScriptEval = (() => {
       if (ps.length < ks.length) return tail;
       const end = ps.slice(ps.length - ks.length);
       this.b.work(path.length);
-      return end.every((x, i) => upcase(x).replace(/[. ]+$/, '') === ks[i]) ? end.join('\\') : tail;
+      // (A name's trailing dots and spaces, as `key` drops them.)
+      const trim = (x) => { let e = x.length; while (e > 0 && (x.charCodeAt(e - 1) === 46 || x.charCodeAt(e - 1) === 32)) e--; return x.slice(0, e); };
+      return end.every((x, i) => upcase(trim(x)) === ks[i]) ? end.join('\\') : tail;
     }
 
     // A file copied (`move`: and the first one gone).
