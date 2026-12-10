@@ -1718,7 +1718,8 @@ const ScriptEval = (() => {
     alikeKeys(k) {
       const out = [];
       const all = k.includes('\u0000') ? Array.from(this.fs.keys()) : Array.from(this.vague);
-      this.b.work(all.length);
+      // (A step a file looked at.)
+      this.b.tick(1 + all.length);
       const name = (x) => x.slice(x.lastIndexOf('\\') + 1);
       const nk = name(k);
       for (const fk of all) {
@@ -1758,10 +1759,10 @@ const ScriptEval = (() => {
     remove(path, tree, may) {
       const k = this.key(path);
       const gone = (fk, sure) => { if (sure && !may) this.fs.set(fk, null); else this.maybeSet(fk, null); };
-      if (k === null) { for (const fk of Array.from(this.fs.keys())) gone(fk, false); return; }
+      if (k === null) { const all = Array.from(this.fs.keys()); this.b.tick(1 + all.length); for (const fk of all) gone(fk, false); return; }
       if (tree) {
         for (const [fk] of this.under(k)) gone(fk, !k.includes('\u0000'));
-        if (k.includes('\u0000')) for (const fk of Array.from(this.fs.keys())) gone(fk, false);
+        if (k.includes('\u0000')) { const all = Array.from(this.fs.keys()); this.b.tick(1 + all.length); for (const fk of all) gone(fk, false); }
         return;
       }
       for (const fk of this.alikeKeys(k)) gone(fk, false);
@@ -1770,7 +1771,9 @@ const ScriptEval = (() => {
       // long to match may be any.)
       const at = k.lastIndexOf('\\');
       const dir = k.slice(0, at + 1), pat = k.slice(at + 1);
-      for (const fk of Array.from(this.fs.keys())) {
+      const all = Array.from(this.fs.keys());
+      this.b.tick(1 + all.length);
+      for (const fk of all) {
         if (!fk.startsWith(dir) || fk.slice(dir.length).includes('\\')) continue;
         const name = fk.slice(dir.length);
         if (name.length > 512 || pat.length > 256) { gone(fk, false); continue; }

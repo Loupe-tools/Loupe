@@ -649,6 +649,12 @@ test('hostile: long command lines, wildcards and versioned names take time in pr
   const many = "var f = new ActiveXObject('Scripting.FileSystemObject'); var n = new Array(500).join('a'); for (var i = 0; i < 200; i++) { var t = f.CreateTextFile('C:\\\\t\\\\' + n + i, true); t.Close(); } f.DeleteFile('C:\\\\t\\\\' + new Array(200).join('*a') + 'b');";
   const { r } = run(many);
   assert.ok(r.effects.length > 0);
+  // Deletes and writes at paths not known, with many files kept: each
+  // file looked at is a step, and the steps stop it.
+  const vague = run("var f = new ActiveXObject('Scripting.FileSystemObject'); var s = new ActiveXObject('ADODB.Stream'); s.Open(); s.Type = 1; s.Write(WScript.Arguments(0));"
+    + " for (var i = 0; i < 300; i++) s.SaveToFile('C:\\\\t\\\\' + i + WScript.Arguments(1), 2); for (var i = 0; i < 300; i++) { var t = f.CreateTextFile('C:\\\\t\\\\k' + i, true); t.Close(); }"
+    + " for (var j = 0; j < 100000; j++) { f.DeleteFile(WScript.Arguments(j)); s.SaveToFile(WScript.Arguments(j), 2); }");
+  assert.match(String(vague.r.stopped), /step budget/);
   // A ProgID with a long tail of versions.
   run("var o = new ActiveXObject('WScript.Shell' + new Array(20000).join('.0')); o.Run('x');");
   assert.ok(Date.now() - t0 < 4000, String(Date.now() - t0));
