@@ -235,6 +235,12 @@ test('7z: a read with an account, a stranger charging meanwhile: it holds what t
   assert.deepEqual({ ...acct.of(L.decode) }, { used: cost.used });
   acct.giveBack();
   assert.deepEqual(minus(state(L), before), { entries: 0, bytes: 11111, used: 22222, again: 0, units: 0 });
+  // Given back, the archive lets its decoder go: the same read again
+  // costs what it cost the first time, and is not decoding "again".
+  const again = InnerFiles.account();
+  await L.f._innerFiles[1].read({ account: again });
+  assert.deepEqual({ ...again.of(L.decode) }, { used: cost.used });
+  assert.equal(L.decode.again, 0);
 });
 
 test('7z: a folder started again for a read before its decoder\'s place is counted with what it decoded again, and given back', async () => {
@@ -273,6 +279,13 @@ test('cabinet: a read is counted on the decode budget and its clock, exactly; gi
   const other = minus(state(L), before);
   acct.giveBack();
   assert.deepEqual(minus(state(L), before), minus(other, spent));
+  // Given back, the cabinet lets its folders' readers go: read again, the
+  // file costs what it cost the first time (none of it from what a
+  // reader kept of the last block).
+  const again = InnerFiles.account();
+  await L.f._innerFiles[1].read({ account: again });
+  assert.equal(again.of(L.decode).used, spent.used);
+  assert.equal(again.of(L.decode).units, spent.units);
 });
 
 // ── NSIS ────────────────────────────────────────────────────────────────
@@ -301,6 +314,12 @@ test('NSIS: files read with an account out of a solid stream, a stranger chargin
   assert.equal(acct.of(L.decode).used, cost.used);
   acct.giveBack();
   assert.deepEqual(minus(state(L), before), { entries: 0, bytes: 333, used: 4444, again: 0, units: 0 });
+  // Given back, the payload lets its decoder and its last file go: read
+  // again, the files cost what they cost the first time.
+  const again = InnerFiles.account();
+  for (const e of files(L.f).slice(0, 3)) await e.read({ account: again });
+  assert.deepEqual({ ...again.of(L.archive) }, { bytes: cost.bytes });
+  assert.equal(again.of(L.decode).used, cost.used);
 });
 
 test('a budget reset while a read is under way: that read counts nothing of it, and nothing is given back past the reset', async () => {

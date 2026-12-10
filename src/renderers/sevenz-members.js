@@ -328,7 +328,20 @@ const SevenZMembers = (() => {
      *  charges). */
     read(index, path, cap, how) {
       return serial(() => InnerFiles.counted(how, [[this.archiveBudget, this.archiveLane], [this.decodeBudget, this.decodeLane]],
-        () => this._read(index, path, cap)));
+        () => this._read(index, path, cap), () => this.forget()));
+    }
+
+    /** What its reads left it is let go (its decoder, and where its
+     *  folders were decoded to: a folder read again is not decoded
+     *  "again"), between reads: the reads it was kept for were given back
+     *  (InnerFiles.account), and the files read again cost what they cost
+     *  the first time. */
+    forget() {
+      return serial(() => {
+        if (this.run) this.run.drop();
+        this.opened.clear();
+        for (const fd of this.layout.folders) if (fd) fd.reached = 0;
+      });
     }
 
     async _read(index, path, cap) {

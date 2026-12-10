@@ -596,9 +596,12 @@ extendApp({
     for (let i = list.length - 1; i >= 0; i--) if (list[i].inner === old) list.splice(i, 1);
     f.inner = InnerScan.state(Array.isArray(f._innerFiles) ? f._innerFiles.length : 0);
     const acct = old._account || null;
+    const giveBack = () => {
+      try { if (acct) acct.giveBack(); } catch (e) { this._reportNonFatal('inner-scan:give-back', e, { silent: true }); }
+    };
     const prev = InnerScan.RUNS.get(old);
-    if (prev) InnerScan.RUNS.set(f.inner, prev.then(() => { if (acct) acct.giveBack(); }));
-    else if (acct) acct.giveBack();
+    if (prev) InnerScan.RUNS.set(f.inner, prev.then(giveBack));
+    else giveBack();
     const stale = (old._stale || []).concat(old.items.map(it => it && it.path).filter(Boolean));
     Object.defineProperty(f.inner, '_stale', { value: stale, writable: true, configurable: true });
     InnerScan.mirror(f);

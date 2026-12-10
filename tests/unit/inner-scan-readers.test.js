@@ -231,7 +231,17 @@ test('a scan started again twice and three times ends as undisturbed, and leaves
   // again, and what the run thrown away charged to the load's budgets
   // (the archive budget's bytes and entries; the decode budget and its
   // clock, which the cabinet's and the 7z's reads charge) is given back
-  // first. Without that, each restart charges the reads once more.
+  // first, and the readers let go of what its reads left them (a
+  // decoder's place, the last block or file decoded), so the new run's
+  // reads cost what an undisturbed scan's do. Without that, each restart
+  // charges the reads once more.
+  //
+  // A stop with no copies waiting keeps the scan, which resumes: the file
+  // whose turn it cut short gives back what its read charged and is read
+  // again, from where its reader then is (a cabinet's kept block costs
+  // nothing, a 7z folder before its decoder's place is decoded from its
+  // start). There the decode budget depends on the reader; the archive
+  // budget is exact.
   const S = require('../helpers/sevenz-craft.js');
   await stopsThread(async (ask) => {
     const vbs = VBS();
@@ -248,8 +258,8 @@ test('a scan started again twice and three times ends as undisturbed, and leaves
     }], parts.map(([name]) => ({ name })));
     const roots = [['root.zip', ab(Z.zip(parts))], ['root.cab', ab(cab)], ['root.7z', ab(Buffer.from(sz))]];
     const other = OTHER();
-    let restarted = 0;
     for (const [name, bytes] of roots) {
+      let restarted = 0;
       const ref = await ask({ name, bytes, other });
       assert.ok(ref.ok, ref.error);
       assert.equal(JSON.parse(ref.root).severity, 'critical', name);
@@ -266,13 +276,17 @@ test('a scan started again twice and three times ends as undisturbed, and leaves
             assert.equal(r.state, 'done', where);
             assert.equal(r.root, ref.root, where);
             assert.deepEqual(r.spent, ref.spent, where);
-            assert.deepEqual(r.budgets, ref.budgets, where);
-            if (r.again >= times) restarted++;
+            assert.deepEqual([r.budgets.entries, r.budgets.bytes], [ref.budgets.entries, ref.budgets.bytes], where);
+            assert.ok(r.leaves >= 1 && r.again <= r.leaves, where);
+            if (r.again === times) {
+              restarted++;
+              assert.deepEqual(r.budgets, ref.budgets, where);
+            }
           }
         }
       }
+      // Scans that started again each time they were left.
+      assert.ok(restarted >= 10, name + ': ' + restarted + ' started again each time they were left');
     }
-    // Scans that started again as many times as they were left.
-    assert.ok(restarted >= 6, restarted + ' started again each time they were left');
   });
 });

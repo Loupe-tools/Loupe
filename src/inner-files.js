@@ -374,13 +374,23 @@ const InnerFiles = {
   //   mark()            what it holds now
   //   giveBack(since)   gives back what was added since `mark()` (all of it
   //                     without one) and holds that mark again
+  //   touch(forget)     a reader that charged what it counts: given all of
+  //                     it back, the account calls `forget()`, and the
+  //                     reader lets go of what those reads left it (a
+  //                     decoder's place, the last block or file it decoded),
+  //                     so that reading the same files again costs what it
+  //                     cost the first time
+  //   counts(budget)    whether it counts what `budget` is charged
   //   of(budget)        what it holds for `budget` (for tests)
   account(skip) {
     const KEYS = ['entries', 'bytes', 'used', 'again', 'ms', 'units'];
     const rows = new Map();
+    const forgets = new Set();
     const no = new Set((skip || []).filter(Boolean));
     const copy = (r) => ({ epoch: r.epoch, d: Object.assign({}, r.d) });
     return {
+      counts(budget) { return !!budget && !no.has(budget); },
+      touch(forget) { if (typeof forget === 'function') forgets.add(forget); },
       add(budget, d) {
         if (!budget || !d || no.has(budget)) return;
         const ep = budget.epoch || 0;
@@ -407,6 +417,10 @@ const InnerFiles = {
           if (s && s.epoch === r.epoch) rows.set(b, copy(s));
           else rows.delete(b);
         }
+        if (since) return;
+        const fs = [...forgets];
+        forgets.clear();
+        for (const f of fs) f();
       },
       of(budget) {
         const r = rows.get(budget);
@@ -428,11 +442,15 @@ const InnerFiles = {
   // `via` (a lane of `budget` that nothing else charges meanwhile, or
   // `budget` itself when `work` is synchronous) was charged while it ran,
   // counted against `budget`. A budget reset meanwhile counts nothing:
-  // what of it came before the reset is not known.
-  counted(how, pairs, work) {
+  // what of it came before the reset is not known. `forget`: what the
+  // account calls when it gives all it holds back (`touch`), for a reader
+  // that keeps something of a read for the next; only a reader that
+  // charges a budget the account counts is kept by it.
+  counted(how, pairs, work, forget) {
     const acct = how && how.account;
     const on = acct ? (pairs || []).filter(p => p && p[0] && p[1]) : [];
     if (!on.length) return work();
+    if (forget && acct.touch && on.some(([b]) => !acct.counts || acct.counts(b))) acct.touch(forget);
     const before = on.map(([b, via]) => [b.epoch || 0, InnerFiles._tally(via)]);
     const add = () => {
       on.forEach(([b, via], i) => {

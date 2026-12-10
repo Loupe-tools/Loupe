@@ -1130,7 +1130,15 @@ const NsisInstaller = (() => {
     // `how`: the read's terms (InnerFiles: the account of what it charges).
     read(item, path, cap, how) {
       return serial(() => InnerFiles.counted(how, [[this.archiveBudget, this.archiveLane], [this.decodeBudget, this.decodeLane]],
-        () => this._read(item, path, cap)));
+        () => this._read(item, path, cap), () => this.forget()));
+    }
+
+    // What its reads left it is let go (the solid stream's decoder, the
+    // last file read), between reads: the reads it was kept for were given
+    // back (InnerFiles.account), and the files read again cost what they
+    // cost the first time.
+    forget() {
+      return serial(() => { this.drop(); this.last = null; });
     }
 
     // A stop of the check of a stream's end: damage said as damage, a
