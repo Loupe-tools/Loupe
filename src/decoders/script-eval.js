@@ -1347,7 +1347,7 @@ const ScriptEval = (() => {
       this.refs = new Map();
       this.counts = new Map();
       this.extra = new Map();
-      this.more = { effects: {}, needs: {}, refs: 0, files: 0, fileText: 0, uses: 0 };
+      this.more = { effects: {}, needs: {}, refs: 0, files: 0, fileText: 0, uses: 0, origins: 0 };
       this.serial = 0;
       // (Keys of files kept that have a part not known: `alikeKeys`.)
       this.vague = new Set();
@@ -1410,7 +1410,11 @@ const ScriptEval = (() => {
         else if (rankOf(x) > rankOf(out[i])) out[i] = x;
       }
       if (out.length <= ORIGINS_MAX) return out;
-      out.sort((x, y) => (y.need ? 1 : 0) - (x.need ? 1 : 0));
+      // (Past the cap: the answers to requests first, which statements
+      // are made of, then the other needs; counted.)
+      const w = (x) => (x.need ? (x.need.kind === 'net' ? 2 : 1) : 0);
+      out.sort((x, y) => w(y) - w(x));
+      this.more.origins = (this.more.origins || 0) + 1;
       return out.slice(0, ORIGINS_MAX);
     }
 
@@ -1943,6 +1947,8 @@ const ScriptEval = (() => {
     if (m.fileText) out.push(m.fileText + ' files whose content was not kept (past ' + (FILE_TEXT >> 20) + ' MiB in all)');
     if (m.refs) out.push(m.refs + ' names not followed (random names, paths)');
     if (m.uses) out.push(m.uses + ' uses of values from outside not listed');
+    if (m.origins) out.push(m.origins + ' values made from more than ' + ORIGINS_MAX + ' places, the rest not followed');
+    if (m.statements) out.push(m.statements + ' download-and-run statements not listed');
     return out.join('; ');
   }
 
@@ -1976,9 +1982,12 @@ const ScriptEval = (() => {
         out.push({ need: n.id, text, how: u.how, sink: u.sink, as: u.as || 'code', file: u.file || null, may });
       }
     }
-    // (Those followed on a path that runs first.)
+    // (Those followed on a path that runs first. Past the cap, how many
+    // were left: `left`, said with the list's cut, `worldCut`.)
     out.sort((a, b) => (a.may ? 1 : 0) - (b.may ? 1 : 0));
-    return out.slice(0, STATEMENTS_MAX);
+    const kept = out.slice(0, STATEMENTS_MAX);
+    kept.left = out.length - kept.length;
+    return kept;
   }
 
   // A script over this much code gets a quarter of the budget (see shrink).
@@ -2422,7 +2431,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const used = (cand.needs || []).some(n => (n.usedBy || []).some(u => !u.uncalled));
     if (!said.length && !used && !effects.some(e => e.when !== 'uncalled')) return;
     // (Past a cap, the list is cut: said, as a part not read.)
-    const cut = ScriptEval.worldCut(cand.worldMore);
+    const cut = ScriptEval.worldCut(Object.assign({}, cand.worldMore, { statements: said.left || 0 }));
     if (cut) this._scriptEvalNote(cand.lang, 'listed only part of what the script does', cut);
     const eb = this._scriptEvalBudget();
     const list = eb.behaviours || (eb.behaviours = []);
@@ -2467,7 +2476,7 @@ Object.assign(EncodedContentDetector.prototype, {
       quit: !!c.quit,
       effectsLeft: sum(more.effects) + Math.max(0, all.length - effects.length),
       needsLeft: sum(more.needs) + Math.max(0, (cand.needs || []).length - needs.length),
-      cut: ScriptEval.worldCut(more),
+      cut: ScriptEval.worldCut(Object.assign({}, more, { statements: said.left || 0 })),
     };
     return { lang: cand.lang, effects, needs, statements: said.map(x => x.text), evaluation };
   },
