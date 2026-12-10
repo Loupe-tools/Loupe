@@ -63,6 +63,10 @@ extendApp({
   //   (a Timeline's source opened from its verdict strip).
   async _loadFile(file, prefetchedBuffer /* optional – passed by Timeline fallback */, opts = {}) {
     if (this._workspaceBeforeLoad(file, opts)) return;
+    // A load that resets nothing (a drill-down) while a contents scan's
+    // analysis has loans of the scan's budgets on the App: they are cut,
+    // and it holds the budgets they stood in front of (app-inner-scan.js).
+    if (typeof this._innerLoansEnd === 'function') this._innerLoansEnd(false);
     // ── Stale-load token bump ───────────────────────────────
     // Monotonic per-`_loadFile` invocation. Async work queued by the
     // *previous* load (QR decoders running over a PDF page raster, the
@@ -1965,6 +1969,8 @@ extendApp({
         && state.currentResult.dispatchId === 'folder'
         && this._archiveBudget
         && typeof this._archiveBudget.reset === 'function') {
+      // Never a contents scan's budget lent for an analysis under way.
+      if (typeof this._innerLoansEnd === 'function') this._innerLoansEnd(true);
       this._archiveBudget.reset();
       if (this._decodeBudget && typeof this._decodeBudget.reset === 'function') this._decodeBudget.reset();
     }

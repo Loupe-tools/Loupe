@@ -509,3 +509,140 @@ test('a budget reset while a read is under way: that read counts nothing of it, 
   acct.giveBack();
   assert.deepEqual(state(L), after);
 });
+
+// ── Loans ───────────────────────────────────────────────────────────────
+//
+// The contents scan puts a loan of its own budgets on the App for one
+// analysis (src/app/app-inner-scan.js): readers charge and read it as the
+// budget itself, and a load that starts meanwhile cuts it, so the scan's
+// budget is never one a load resets or holds.
+
+test('a loan is its budget: the same charges, room, words, epoch and clocks; an account counts it as that budget, or skips it as that budget', () => {
+  const a = new ArchiveBudget();
+  const la = a.loan();
+  assert.equal(InnerFiles.lender(la), a);
+  a.decoded(100);
+  assert.equal(la.decoded(20), true);
+  assert.equal(a.bytes, 120);
+  assert.equal(la.bytes, 120);
+  assert.equal(la.consume(3, 0), true);
+  assert.equal(a.entries, 3);
+  assert.equal(la.bytesLeft, a.bytesLeft);
+  assert.equal(la.epoch, a.epoch);
+  // A lane of the loan charges the budget, and counts what went through it.
+  const lane = la.lane();
+  lane.decoded(5);
+  assert.equal(lane.bytes, 5);
+  assert.equal(a.bytes, 125);
+  const d = new CodecBudget(1000);
+  const ld = d.loan();
+  assert.equal(ld.charge(600), true);
+  assert.equal(d.used, 600);
+  assert.equal(ld.remaining, 400);
+  assert.equal(ld.parent, null);
+  // A reader keeps its clock on the budget at the top of the chain: the
+  // loan's is the budget's.
+  ld.clock = { ms: 1, units: 2 };
+  assert.equal(d.clock, ld.clock);
+  ld.again += 7;
+  assert.equal(d.again, 7);
+  assert.equal(ld.charge(600), false);
+  assert.equal(ld.reason, d.reason);
+  // Counted through a loan: given back to the budget.
+  const acct = InnerFiles.account();
+  d.giveBack({ used: 1200 });
+  InnerFiles.counted({ account: acct }, [[ld, ld]], () => ld.charge(50));
+  assert.deepEqual({ ...acct.of(d) }, { used: 50 });
+  acct.giveBack();
+  assert.equal(d.used, 0);
+  // A budget an account skips is skipped through a loan of it too.
+  const own = new ArchiveBudget();
+  const acct2 = InnerFiles.account([own]);
+  const lo = own.loan();
+  const vo = lo.lane();
+  InnerFiles.counted({ account: acct2 }, [[lo, vo]], () => vo.decoded(9));
+  assert.equal(acct2.counts(lo), false);
+  acct2.giveBack();
+  assert.equal(own.bytes, 9);
+});
+
+test('a loan cut: nothing charged, reset or given back through it reaches its budget, and it is bounded as the budget was at the cut', () => {
+  const capB = ArchiveBudget._byteCap();
+  const a = new ArchiveBudget();
+  const la = a.loan();
+  const lane = la.lane();
+  la.decoded(capB - 100);
+  la.consume(4, 0);
+  const acct = InnerFiles.account();
+  const via = la.lane();
+  InnerFiles.counted({ account: acct }, [[la, via]], () => via.decoded(10));
+  const e0 = la.epoch;
+  la.cut();
+  assert.equal(la.isCut, true);
+  assert.equal(InnerFiles.lender(la), la);
+  assert.notEqual(la.epoch, e0);
+  // What the budget had left, left: 90 bytes.
+  assert.equal(la.bytesLeft, 90);
+  assert.equal(la.decoded(100), false);
+  assert.equal(lane.decoded(1), false);
+  assert.equal(a.bytes, capB - 90);
+  assert.equal(a.entries, 4);
+  // A reset of the cut loan, a give-back to it: the budget does not move.
+  la.reset();
+  la.giveBack({ bytes: 1e9, entries: 1e9 });
+  assert.equal(la.bytes, 0);
+  assert.equal(a.bytes, capB - 90);
+  // What an account held for the budget before the cut is the budget's.
+  acct.giveBack();
+  assert.equal(a.bytes, capB - 100);
+  // Cut twice: nothing more.
+  la.cut();
+  assert.equal(la.bytes, 0);
+
+  const d = new CodecBudget(1000, { label: 'the test' });
+  d.charge(300);
+  d.clock = { ms: 5, units: 6 };
+  d.scripts = { all: 1, files: 1 };
+  const ld = d.loan();
+  const child = new CodecBudget(10000, { parent: ld });
+  const ep = ld.epoch;
+  ld.cut();
+  assert.notEqual(ld.epoch, ep);
+  assert.equal(child.remaining, 700);
+  assert.equal(child.charge(800), false);
+  assert.equal(d.used, 300);
+  assert.match(ld.reason, /the test/);
+  // Its clocks are copies: a reader that draws on it moves the budget's not.
+  ld.clock.units += 1000;
+  ld.scripts.all += 1000;
+  assert.deepEqual({ ...d.clock }, { ms: 5, units: 6 });
+  assert.deepEqual({ ...d.scripts }, { all: 1, files: 1 });
+  ld.giveBack({ used: 1e9, ms: 1e9, units: 1e9 });
+  assert.equal(d.used, 300);
+  assert.equal(d.clock.units, 6);
+});
+
+test('a loan reset (a load that finds it where it resets its budgets): it is cut first, and its budget keeps what it had', () => {
+  const a = new ArchiveBudget();
+  a.decoded(500);
+  a.consume(2, 0);
+  const la = a.loan();
+  la.reset();
+  assert.equal(la.isCut, true);
+  assert.equal(la.bytes, 0);
+  assert.equal(a.bytes, 500);
+  assert.equal(a.entries, 2);
+  la.decoded(70);
+  assert.equal(a.bytes, 500);
+  const d = new CodecBudget();
+  d.charge(40);
+  d.clock = { ms: 1, units: 1 };
+  const ld = d.loan();
+  ld.reset();
+  assert.equal(ld.used, 0);
+  assert.equal(ld.clock, null);
+  assert.equal(d.used, 40);
+  assert.deepEqual({ ...d.clock }, { ms: 1, units: 1 });
+  ld.charge(10);
+  assert.equal(d.used, 40);
+});

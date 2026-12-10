@@ -368,7 +368,8 @@ const InnerFiles = {
   // An account of what reads charged to the load's budgets: one per run of
   // the contents scan. Kept per budget, and per reset of it (`epoch`): what
   // was charged before a reset is not given back after it. `skip`: budgets
-  // not counted (the scan's own, which it sets back itself).
+  // not counted (the scan's own, which it sets back itself). A loan of a
+  // budget (`loan()`) is that budget, until it is cut.
   //   add(budget, d)    d: { entries, bytes, latch } (ArchiveBudget) or
   //                     { used, again, ms, units } (CodecBudget)
   //   mark()            what it holds now
@@ -391,12 +392,13 @@ const InnerFiles = {
     // Each reader's `forget`, with when it was last touched.
     const forgets = new Map();
     let seq = 0;
-    const no = new Set((skip || []).filter(Boolean));
+    const no = new Set((skip || []).map(InnerFiles.lender).filter(Boolean));
     const copy = (r) => ({ epoch: r.epoch, d: Object.assign({}, r.d) });
     return {
-      counts(budget) { return !!budget && !no.has(budget); },
+      counts(budget) { const b = InnerFiles.lender(budget); return !!b && !no.has(b); },
       touch(forget) { if (typeof forget === 'function') forgets.set(forget, ++seq); },
-      add(budget, d) {
+      add(budget0, d) {
+        const budget = InnerFiles.lender(budget0);
         if (!budget || !d || no.has(budget)) return;
         const ep = budget.epoch || 0;
         let r = rows.get(budget);
@@ -428,11 +430,20 @@ const InnerFiles = {
         for (const f of fs) forgets.delete(f);
         for (const f of fs) f();
       },
-      of(budget) {
+      of(budget0) {
+        const budget = InnerFiles.lender(budget0);
         const r = rows.get(budget);
         return r && (budget.epoch || 0) === r.epoch ? Object.assign({}, r.d) : {};
       },
     };
+  },
+
+  // The budget `b` is: the one it stands for while it is a loan of it
+  // (`ArchiveBudget.loan`, `CodecBudget.loan`), else itself.
+  lender(b) {
+    let x = b;
+    for (let i = 0; x && x.lent && i < 8; i++) x = x.lent;
+    return x || null;
   },
 
   // What `b` has been charged so far, as an account counts it.

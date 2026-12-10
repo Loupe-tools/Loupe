@@ -45,6 +45,10 @@
 //     read charged).
 //   * `giveBack({ entries, bytes, latch })` — what a thrown-away run of
 //     the contents scan charged, given back (`epoch` counts resets).
+//   * `loan()` — this budget, to be held by a reader that must never
+//     reset or keep it: charged and read as this one is until it is
+//     `cut()`, then a budget of its own (the contents scan's, put on the
+//     App for one analysis: src/app/app-inner-scan.js).
 //   * `bytesLeft` (getter) — decoded bytes still allowed.
 //   * `exhausted` (getter) — boolean.
 //   * `reason`    (getter) — string; empty when not exhausted.
@@ -100,6 +104,17 @@ class ArchiveBudget {
   // in its own `entries` and `bytes` what went through it, so a reader can
   // say what one read of a member charged (InnerFiles.counted).
   lane() { return new ArchiveBudget(this); }
+
+  // A loan: this budget as a holder sees it, the same in all it reads and
+  // charges (its entries, bytes, epoch, what it says), until `cut()`: from
+  // then on a budget of its own, holding what this one had spent at the
+  // cut, so whatever still draws on it is bounded as it was, and nothing
+  // charged or reset through it reaches this one again. A reset of a loan
+  // cuts it first.
+  loan() { return new ArchiveBudgetLoan(this); }
+
+  // Lent: the budget a loan stands for, until it is cut (else null).
+  get lent() { return null; }
 
   // `d.entries` and `d.bytes` that were charged here are given back: the
   // contents scan's run that charged them was thrown away, and a run that
@@ -216,6 +231,49 @@ class ArchiveBudget {
   get reason()    { return this.parent ? this.parent.reason : this._reason; }
   get entries()   { return this._entries; }
   get bytes()     { return this._bytes; }
+}
+
+// `ArchiveBudget.loan()`. Every field the class keeps is read and written
+// on the budget it stands for (`_to`), so every method of the class acts
+// on that budget, exactly; `cut()` swaps `_to` for a copy of it.
+class ArchiveBudgetLoan extends ArchiveBudget {
+  constructor(to) {
+    super();
+    this._to = to;
+    this._cut = false;
+  }
+
+  get lent() { return this._cut ? null : this._to; }
+  get isCut() { return this._cut; }
+
+  cut() {
+    if (this._cut) return;
+    let top = this._to;
+    while (top.parent) top = top.parent;
+    const c = new ArchiveBudget();
+    c._entries = top._entries;
+    c._bytes = top._bytes;
+    c._reason = top._reason;
+    c.latched = top.latched;
+    // Past every epoch it was seen at: nothing charged through it before
+    // the cut is given back to it after.
+    c._resets = this._to.epoch + 1;
+    this._to = c;
+    this._cut = true;
+  }
+
+  reset() {
+    this.cut();
+    this._to.reset();
+  }
+}
+for (const k of ['_entries', '_bytes', '_reason', 'parent', 'latched', '_resets']) {
+  // The base constructor's own writes come before `_to` is set: dropped.
+  Object.defineProperty(ArchiveBudgetLoan.prototype, k, {
+    get() { return this._to ? this._to[k] : undefined; },
+    set(v) { if (this._to) this._to[k] = v; },
+    configurable: true,
+  });
 }
 
 // Browser-side global so renderers can read `app._archiveBudget` without an

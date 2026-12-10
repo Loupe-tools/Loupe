@@ -68,6 +68,15 @@
 // rows enumerated during the scan count against a budget of the scan's
 // own, not the shown file's.
 //
+// The scan's budgets are never objects a load can reset or hold. Readers
+// take the load's budgets off the App (`_archiveBudget`, `_decodeBudget`),
+// so for one analysis the scan puts there a loan of its own
+// (`_innerRoute`), never the budgets themselves. A load that starts while
+// a loan is there (a file opened, a drill-down) cuts it first
+// (`_innerLoansEnd`): the load gets budgets of its own, and the analysis
+// it came in the middle of is done again, under the scan's budgets as
+// they were before it.
+//
 // Order: level by level
 // ---------------------
 // The limits are the scan's, over the whole tree, so the order decides
@@ -150,6 +159,13 @@ const InnerScan = {
   top(scan) {
     return scan.inner || scan.findings.inner;
   },
+
+  // The loans of a scan's budgets on an App for one analysis
+  // (`_innerRoute`): a loan's record { host, archive, decode, shown:
+  // { archive, decode }, open }, by each loan it put there.
+  LOANS: new WeakMap(),
+  // The records of the analyses running (`open`), per App.
+  LENT: new WeakMap(),
 
   // A run of a state that was stopped and has not returned yet (its
   // promise, which never rejects): a run of the same state started meanwhile
@@ -983,12 +999,19 @@ extendApp({
   async _innerAnalyzeFile(scan, file, buffer) {
     const L = InnerScan.limits();
     let res = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    // A load meanwhile: analysed again, under the scan's budgets as they
+    // were before (the first try's charges are not counted twice). One
+    // that cut the loans of the scan's budgets the analysis held
+    // (`res.cut`: what it read was charged elsewhere), until one is not.
+    for (let attempt = 0; ; attempt++) {
       const loadToken = this._loadToken;
+      const before = InnerScan.snapshot(scan);
       res = await this._innerWithin(L.fileMs, (run) => this._innerAnalyze(scan, file, buffer, null, run));
       if (scan.stopped) return null;
       if (res === InnerScan.TIMED_OUT) return res;
-      if (this._loadToken === loadToken) break;
+      const cut = !!(res && res.cut);
+      if (!cut && (this._loadToken === loadToken || attempt >= 2)) break;
+      InnerScan.restore(scan, before);
       if (!(await this._innerScanGate(scan))) return null;
     }
     return res;
@@ -1369,7 +1392,7 @@ extendApp({
 
   // The registry's detection and the dispatch handler's analysis of
   // `buffer`, on a shadow of the App that shows nothing: what lists a
-  // container's files. Resolves `{ ctx, result }`.
+  // container's files. Resolves `{ ctx, result, cut }`.
   async _innerRoute(scan, file, buffer) {
     const ctx = Object.create(this);
     ctx._headless = true;
@@ -1381,22 +1404,96 @@ extendApp({
     ctx._scheduleSidebarRefresh = () => {};
     ctx._wireInnerFileListener = () => {};
 
-    // Archive rows listed while analysing count against the scan's own
-    // budget. Renderers read the budget off `window.app`, so swap it there
-    // for the call: `this` is a shadow of the App when the Node build
-    // analyses a file (`_analyseFile`), and a budget set on the shadow
-    // would leave every analysis drawing on the one App's budget.
+    // Archive rows listed and bytes decoded while analysing count against
+    // the scan's own budgets. Readers take the budgets off `window.app`,
+    // so they are put there for the call: `this` is a shadow of the App
+    // when the Node build analyses a file (`_analyseFile`), and a budget
+    // set on the shadow would leave every analysis drawing on the one
+    // App's budget. Loans of them, which a load that starts meanwhile cuts
+    // (`_innerLoansEnd`): `cut` then, and the file is analysed again
+    // (`_innerAnalyzeFile`), or on resume if its scan was stopped.
     const host = (typeof window !== 'undefined' && window.app) || this;
-    const shownBudget = host._archiveBudget;
-    const shownDecode = host._decodeBudget;
-    if (scan.budget) host._archiveBudget = scan.budget;
-    if (scan.decodeBudget) host._decodeBudget = scan.decodeBudget;
+    const loan = this._innerLend(host, scan);
     try {
-      return { ctx, result: await RenderRoute.run(file, buffer, ctx, null, 0) };
+      const result = await RenderRoute.run(file, buffer, ctx, null, 0);
+      return { ctx, result, cut: this._innerLoanCut(loan) };
     } finally {
-      host._archiveBudget = shownBudget;
-      host._decodeBudget = shownDecode;
+      this._innerUnlend(loan);
     }
+  },
+
+  // Put loans of the scan's budgets on `host` for one analysis; its record.
+  _innerLend(host, scan) {
+    const rec = {
+      host, archive: null, decode: null, open: true,
+      shown: { archive: host._archiveBudget, decode: host._decodeBudget },
+    };
+    const lend = (b) => (b && typeof b.loan === 'function' ? b.loan() : b || null);
+    rec.archive = lend(scan.budget);
+    rec.decode = lend(scan.decodeBudget);
+    for (const l of [rec.archive, rec.decode]) if (l && l.lent) InnerScan.LOANS.set(l, rec);
+    if (rec.archive) host._archiveBudget = rec.archive;
+    if (rec.decode) host._decodeBudget = rec.decode;
+    let open = InnerScan.LENT.get(host);
+    if (!open) InnerScan.LENT.set(host, open = new Set());
+    open.add(rec);
+    return rec;
+  },
+
+  // The analysis is over: off `host` go its loans and those of every
+  // analysis over before it that are still there (two analyses that
+  // overlap end in any order), down to what a running one, or a load,
+  // put there.
+  _innerUnlend(rec) {
+    rec.open = false;
+    const open = InnerScan.LENT.get(rec.host);
+    if (open) open.delete(rec);
+    for (const k of ['archive', 'decode']) {
+      const field = k === 'archive' ? '_archiveBudget' : '_decodeBudget';
+      let b = rec.host[field];
+      for (let i = 0; i < 64; i++) {
+        const r = b && InnerScan.LOANS.get(b);
+        if (!r || r.open) break;
+        b = r.shown[k];
+      }
+      rec.host[field] = b;
+    }
+  },
+
+  // Whether a load cut one of the record's loans while it was out.
+  _innerLoanCut(rec) {
+    return !!((rec.archive && rec.archive.isCut) || (rec.decode && rec.decode.isCut));
+  },
+
+  // A load starts on this App: every loan of a scan's budgets out on it is
+  // cut (each analysis that holds one is done again: `_innerAnalyzeFile`), and
+  // the App holds budgets the load can reset and hold. `fresh` (a load
+  // that resets them: a file opened): new ones, the load's alone.
+  // Otherwise (a drill-down) the ones the loans stood in front of, which
+  // a drill-down shares with the file it is in.
+  _innerLoansEnd(fresh) {
+    const open = InnerScan.LENT.get(this);
+    if (!open || !open.size) return false;
+    let any = false;
+    for (const rec of open) {
+      for (const l of [rec.archive, rec.decode]) {
+        if (l && l.lent) { l.cut(); any = true; }
+      }
+    }
+    for (const k of ['archive', 'decode']) {
+      const field = k === 'archive' ? '_archiveBudget' : '_decodeBudget';
+      let b = this[field];
+      if (!b || !InnerScan.LOANS.has(b)) continue;
+      if (fresh) {
+        const C = k === 'archive' ? (typeof ArchiveBudget !== 'undefined' ? ArchiveBudget : null)
+          : (typeof CodecBudget !== 'undefined' ? CodecBudget : null);
+        this[field] = C ? new C() : null;
+        continue;
+      }
+      for (let i = 0; i < 64 && b && InnerScan.LOANS.has(b); i++) b = InnerScan.LOANS.get(b).shown[k];
+      this[field] = b;
+    }
+    return any;
   },
 
   // Analyse `buffer` the way `_loadFile` does, minus the view. Resolves
@@ -1412,7 +1509,7 @@ extendApp({
       if (run && run.late) throw new Error('inner-late');
       if (scan && scan.stopped) throw new Error('superseded');
     };
-    const { ctx, result } = await this._innerRoute(scan, file, buffer);
+    const { ctx, result, cut: lentCut } = await this._innerRoute(scan, file, buffer);
     abandoned();
     const cf = ctx.findings || RenderRoute._emptyFindings();
     const format = (result && (result.formatTag || result.dispatchId)) || '';
@@ -1573,7 +1670,11 @@ extendApp({
     // paint), so the rows read in the same order.
     if (ruleHits) this._yaraRowsInto(cf, ruleHits, null);
 
-    return { findings: cf, format, dispatchId, formatTag, text };
+    const out = { findings: cf, format, dispatchId, formatTag, text };
+    // What its analysis read was charged to a loan a load cut: analysed
+    // again (`_innerAnalyzeFile`).
+    if (lentCut) out.cut = true;
+    return out;
   },
 
   // The report of a file analysed without a view, as the shown file's

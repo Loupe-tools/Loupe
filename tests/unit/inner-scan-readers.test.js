@@ -291,3 +291,63 @@ test('a scan started again twice and three times ends as undisturbed, and leaves
     }
   });
 });
+
+test('a file opened while the scan is inside an analysis: the scan\'s budgets are not what its load resets or holds; both files end as undisturbed', { timeout: 900000 }, async () => {
+  // While the scan analyses a file, readers take the budgets off the App,
+  // so a loan of the scan's is there. A file opened then resets what it
+  // finds on the App and its readers take it: never the scan's budgets.
+  // The opened file's load reads as an undisturbed load of it (its
+  // budgets end where that load's do), and the scan's file, shown again,
+  // ends as an undisturbed scan, its own budgets where that scan leaves
+  // them: the archive budget exactly, the decode budget (a cabinet inside
+  // charges it) never below. Its file whose analysis the load came in the
+  // middle of is analysed again on resume. Without that, the load resets
+  // the scan's budgets and charges them, and the scan's setting back
+  // writes over what the load has charged.
+  await stopsThread(async (ask) => {
+    const vbs = VBS();
+    const B = Z.zip([['b1.vbs', vbs], ['b2.txt', 'notes b\n']]);
+    const A = Z.zip([['a1.txt', 'notes a\n'], ['B.zip', B]]);
+    const d1 = Buffer.from('notes d\n');
+    const D = C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(Buffer.concat([d1, Buffer.alloc(150000, 0x20), vbs]), 32768) }],
+      files: [{ name: 'd1.txt', size: d1.length, uoff: 0, folder: 0 }, { name: 'd2.dat', size: 150000, uoff: d1.length, folder: 0 },
+        { name: 'd3.vbs', size: vbs.length, uoff: d1.length + 150000, folder: 0 }] });
+    const root = ab(Z.zip([['A.zip', A], ['D.cab', D], ['e.txt', 'notes e\n']]));
+    // The file opened: its members read in its scan charge its load's
+    // archive budget (a ZIP) or its decode budget (a cabinet).
+    const text = (i) => Buffer.from(Array.from({ length: 6000 }, (_, j) => 'meeting ' + i + ' line ' + j).join('\n'));
+    const parts = [0, 1, 2, 3, 4, 5].map(i => ['m' + i + '.txt', text(i)]);
+    let at = 0;
+    const all = Buffer.concat(parts.map(p => p[1]));
+    const others = [
+      ['ZIP', ab(Z.zip(parts))],
+      ['cabinet', ab(C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(all, 32768) }],
+        files: parts.map(([name, d]) => { const e = { name, size: d.length, uoff: at, folder: 0 }; at += d.length; return e; }) }))],
+    ];
+    const ref = await ask({ name: 'root.zip', bytes: root });
+    assert.ok(ref.ok, ref.error);
+    assert.equal(JSON.parse(ref.root).severity, 'critical');
+    assert.ok(ref.scanBudgets.bytes > 0 && ref.scanBudgets.decoded > 150000, JSON.stringify(ref.scanBudgets));
+    for (const [kind, other] of others) {
+      const alone = await ask({ name: 'other.zip', bytes: other });
+      assert.ok(alone.ok, alone.error);
+      assert.ok(kind === 'ZIP' ? alone.budgets.bytes > 100000 : alone.budgets.decoded > 100000, kind + ' ' + JSON.stringify(alone.budgets));
+      for (let k = 1; k <= ref.analyses; k++) {
+        const where = `${kind} opened in analysis ${k}`;
+        const r = await ask({ name: 'root.zip', bytes: root, other, plan: { how: 'load', k } });
+        assert.ok(r.ok, where + ': ' + r.error);
+        assert.ok(r.left && r.other, where);
+        assert.equal(r.other.state, 'done', where);
+        assert.equal(r.other.root, alone.root, where);
+        assert.deepEqual(r.other.budgets, alone.budgets, where);
+        assert.equal(r.state, 'done', where);
+        assert.equal(r.root, ref.root, where);
+        assert.deepEqual(r.spent, ref.spent, where);
+        assert.deepEqual(r.budgets, ref.budgets, where);
+        assert.deepEqual([r.scanBudgets.entries, r.scanBudgets.bytes], [ref.scanBudgets.entries, ref.scanBudgets.bytes], where);
+        assert.ok(r.scanBudgets.decoded >= ref.scanBudgets.decoded && r.scanBudgets.units >= ref.scanBudgets.units,
+          where + ': ' + JSON.stringify([r.scanBudgets, ref.scanBudgets]));
+      }
+    }
+  });
+});

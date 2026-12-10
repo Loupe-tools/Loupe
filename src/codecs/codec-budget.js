@@ -116,6 +116,19 @@ class CodecBudget {
   // (InnerFiles.counted).
   lane() { return new CodecBudget(Number.MAX_SAFE_INTEGER, { parent: this }); }
 
+  // A loan: this budget as a holder sees it, the same in all it reads and
+  // charges (what it has used and left, its clocks, its epoch, what it
+  // says), until `cut()`: from then on a budget of its own, with what this
+  // one had left at the cut and copies of its clocks, so whatever still
+  // draws on it is bounded as it was, and nothing charged or reset through
+  // it reaches this one again. A reset of a loan cuts it first. The
+  // contents scan puts a loan of its own budget on the App for one
+  // analysis (src/app/app-inner-scan.js).
+  loan() { return new CodecBudgetLoan(this); }
+
+  // Lent: the budget a loan stands for, until it is cut (else null).
+  get lent() { return null; }
+
   // What a run of the contents scan charged here is given back, when that
   // run is thrown away and one that starts again charges it again
   // (src/app/app-inner-scan.js): `d.used` up the chain, as `charge`
@@ -182,6 +195,52 @@ class CodecBudget {
       ? `${this.label} is over the ${Codecs.fmtSize(this.limit)} Loupe decodes for it`
       : `the decode budget of ${Codecs.fmtSize(this.limit)} for the opened file and everything in it is spent`;
   }
+}
+
+// `CodecBudget.loan()`. Every field the class keeps is read and written on
+// the budget it stands for (`_to`), so every method of the class acts on
+// that budget, exactly; `cut()` swaps `_to` for a copy of it.
+class CodecBudgetLoan extends CodecBudget {
+  constructor(to) {
+    super();
+    this._to = to;
+    this._cut = false;
+  }
+
+  get lent() { return this._cut ? null : this._to; }
+  get isCut() { return this._cut; }
+
+  cut() {
+    if (this._cut) return;
+    const t = this._to;
+    let top = t;
+    while (top.parent) top = top.parent;
+    const copy = (c) => (c ? Object.assign({}, c) : null);
+    const c = new CodecBudget(top.limit, { label: top.label });
+    // What the whole chain had left, left.
+    c.used = Math.max(0, top.limit - t.remaining);
+    c.again = t.again;
+    c.clock = copy(top.clock);
+    c.scripts = copy(top.scripts);
+    // Past every epoch it was seen at: nothing charged through it before
+    // the cut is given back to it after.
+    c._resets = t.epoch + 1;
+    this._to = c;
+    this._cut = true;
+  }
+
+  reset() {
+    this.cut();
+    this._to.reset();
+  }
+}
+for (const k of ['limit', 'used', 'parent', 'label', 'clock', 'scripts', 'again', '_resets']) {
+  // The base constructor's own writes come before `_to` is set: dropped.
+  Object.defineProperty(CodecBudgetLoan.prototype, k, {
+    get() { return this._to ? this._to[k] : undefined; },
+    set(v) { if (this._to) this._to[k] = v; },
+    configurable: true,
+  });
 }
 
 const Codecs = (() => {

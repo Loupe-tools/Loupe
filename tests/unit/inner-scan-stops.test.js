@@ -10,15 +10,21 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadModules } = require('../helpers/load-bundle.js');
 
+// The analysis `_innerRoute` runs: the test's (`RenderRoute.run`).
+const RenderRoute = {
+  run: async () => ({}),
+  _emptyFindings: () => ({ risk: 'low', externalRefs: [], interestingStrings: [], metadata: {} }),
+  _emptyResult: () => ({}),
+};
 const ctx = loadModules(
-  ['src/constants.js', 'src/archive-budget.js', 'src/workspace.js', 'src/app/app-core.js',
+  ['src/constants.js', 'src/archive-budget.js', 'src/codecs/codec-budget.js', 'src/workspace.js', 'src/app/app-core.js',
     'src/inner-files.js', 'src/app/app-inner-scan.js'],
   {
-    shims: { RendererDispatchFactory: { build: () => ({}) } },
-    expose: ['App', 'InnerScan', 'InnerFiles', 'PARSER_LIMITS'],
+    shims: { RendererDispatchFactory: { build: () => ({}) }, RenderRoute },
+    expose: ['App', 'InnerScan', 'InnerFiles', 'PARSER_LIMITS', 'ArchiveBudget', 'CodecBudget'],
   },
 );
-const { App, InnerScan, InnerFiles } = ctx;
+const { App, InnerScan, InnerFiles, ArchiveBudget, CodecBudget } = ctx;
 
 function scanOf() {
   const findings = { inner: InnerScan.state(1) };
@@ -141,5 +147,178 @@ test('ZIP members that declare more than the per-file cap share one clock in a s
     assert.equal(given.length, 1);
   } finally {
     InnerScan.limits = limits;
+  }
+});
+
+// ── The scan's budgets on the App ────────────────────────────────────────
+//
+// Readers take the load's budgets off the App (`window.app`), so for one
+// analysis the scan puts loans of its own there (`_innerRoute`), never the
+// budgets themselves; a load that starts meanwhile cuts them.
+
+// The App as the page has it, and a scan with budgets of its own.
+function pageApp() {
+  const app = Object.create(App.prototype);
+  app._navStack = [];
+  app._archiveBudget = new ArchiveBudget();
+  app._decodeBudget = new CodecBudget();
+  app._reportNonFatal = () => {};
+  ctx.window.app = app;
+  return app;
+}
+function ownScan() {
+  const inner = InnerScan.state(1);
+  const b = InnerScan.budgetsOf(inner);
+  return { findings: { inner }, inner, stopped: false, t0: Date.now(), budget: b.archive, decodeBudget: b.decode };
+}
+// `RenderRoute.run` for one analysis: `during(app)` while it runs.
+async function routed(app, scan, during) {
+  const run = RenderRoute.run;
+  RenderRoute.run = async (file, buffer, c) => { await during(c); return { dispatchId: 'zip' }; };
+  try {
+    return await app._innerRoute(scan, { name: 'm.zip', size: 1 }, new ArrayBuffer(1));
+  } finally {
+    RenderRoute.run = run;
+  }
+}
+
+test('an analysis puts loans of the scan\'s budgets on the App, never the budgets; after it, the App has its own again', async () => {
+  const app = pageApp();
+  const shown = { archive: app._archiveBudget, decode: app._decodeBudget };
+  const scan = ownScan();
+  const r = await routed(app, scan, () => {
+    assert.notEqual(app._archiveBudget, scan.budget);
+    assert.notEqual(app._decodeBudget, scan.decodeBudget);
+    assert.equal(InnerFiles.lender(app._archiveBudget), scan.budget);
+    assert.equal(InnerFiles.lender(app._decodeBudget), scan.decodeBudget);
+    // What readers charge there is the scan's.
+    app._archiveBudget.decoded(100);
+    app._decodeBudget.charge(40);
+  });
+  assert.equal(r.cut, false);
+  assert.equal(scan.budget.bytes, 100);
+  assert.equal(scan.decodeBudget.used, 40);
+  assert.equal(app._archiveBudget, shown.archive);
+  assert.equal(app._decodeBudget, shown.decode);
+  assert.equal(shown.archive.bytes, 0);
+});
+
+test('a file opened during an analysis (its reset of the App\'s budgets): the load gets budgets of its own, the scan\'s keep what they had, the analysis is cut', async () => {
+  const app = pageApp();
+  const shown = { archive: app._archiveBudget, decode: app._decodeBudget };
+  shown.archive.decoded(7);
+  const scan = ownScan();
+  let held = null;
+  let lent = null;
+  const r = await routed(app, scan, () => {
+    lent = { archive: app._archiveBudget, decode: app._decodeBudget };
+    lent.archive.decoded(100);
+    lent.decode.charge(40);
+    // The load: the reset every top-level load makes, then its readers
+    // take what they find on the App.
+    app._resetNavStack();
+    held = { archive: app._archiveBudget, decode: app._decodeBudget };
+    held.archive.decoded(5000);
+    held.decode.charge(3000);
+    // The analysis's own readers, read on after the cut: charged to
+    // neither.
+    lent.archive.decoded(1);
+    lent.decode.charge(1);
+  });
+  assert.equal(r.cut, true);
+  for (const k of ['archive', 'decode']) {
+    assert.notEqual(held[k], k === 'archive' ? scan.budget : scan.decodeBudget, k);
+    assert.equal(InnerFiles.lender(held[k]), held[k], k + ': a budget of its own, not a loan');
+    assert.notEqual(held[k], shown[k], k + ': not the one an earlier file holds');
+  }
+  assert.equal(scan.budget.bytes, 100);
+  assert.equal(scan.decodeBudget.used, 40);
+  assert.equal(held.archive.bytes, 5000);
+  assert.equal(held.decode.used, 3000);
+  assert.equal(shown.archive.bytes, 7);
+  // The analysis over, the App keeps the load's.
+  assert.equal(app._archiveBudget, held.archive);
+  assert.equal(app._decodeBudget, held.decode);
+  // The scan setting its budgets back reaches nothing the load holds.
+  InnerScan.restore(scan, { archive: { entries: 0, bytes: 0, reason: '' }, decode: { used: 0, again: 0, clock: null, scripts: null } });
+  assert.equal(held.archive.bytes, 5000);
+  assert.equal(held.decode.used, 3000);
+});
+
+test('a drill-down during an analysis: it holds the budgets the loans stood in front of, never the scan\'s', async () => {
+  const app = pageApp();
+  const shown = { archive: app._archiveBudget, decode: app._decodeBudget };
+  const scan = ownScan();
+  let held = null;
+  const r = await routed(app, scan, () => {
+    app._innerLoansEnd(false);
+    held = { archive: app._archiveBudget, decode: app._decodeBudget };
+    held.archive.decoded(30);
+  });
+  assert.equal(r.cut, true);
+  assert.equal(held.archive, shown.archive);
+  assert.equal(held.decode, shown.decode);
+  assert.equal(scan.budget.bytes, 0);
+  assert.equal(app._archiveBudget, shown.archive);
+  // None out: a load changes nothing.
+  assert.equal(app._innerLoansEnd(true), false);
+  assert.equal(app._archiveBudget, shown.archive);
+});
+
+test('two analyses that overlap, ending in either order: the App ends with its own budgets, holding a running one\'s loans meanwhile', async () => {
+  for (const order of [['A', 'B'], ['B', 'A']]) {
+    const app = pageApp();
+    const shown = app._archiveBudget;
+    const scans = { A: ownScan(), B: ownScan() };
+    const go = {};
+    const started = {};
+    const runs = {};
+    for (const n of ['A', 'B']) {
+      runs[n] = routed(app, scans[n], async () => {
+        started[n] = app._archiveBudget;
+        await new Promise(res => { go[n] = res; });
+      });
+      await new Promise(res => setTimeout(res, 0));
+    }
+    assert.equal(InnerFiles.lender(started.A), scans.A.budget);
+    assert.equal(InnerFiles.lender(started.B), scans.B.budget);
+    go[order[0]]();
+    await runs[order[0]];
+    // The other is still under way: its loan is there, never one of an
+    // analysis that is over.
+    assert.equal(InnerFiles.lender(app._archiveBudget), scans[order[1]].budget, order.join());
+    go[order[1]]();
+    await runs[order[1]];
+    assert.equal(app._archiveBudget, shown, order.join());
+  }
+});
+
+test('an analysis cut by a load is done again under the scan\'s budgets as they were before it; one a load came during without a cut is not counted twice', async () => {
+  for (const how of ['cut', 'token']) {
+    const app = pageApp();
+    app._loadToken = 0;
+    app._innerWithin = async (ms, fn) => fn({});
+    app._innerScanGate = async () => true;
+    const scan = ownScan();
+    let tries = 0;
+    app._innerAnalyze = async (s) => {
+      tries++;
+      const r = await routed(app, s, () => {
+        app._archiveBudget.decoded(100);
+        app._decodeBudget.charge(10);
+        if (tries === 1) {
+          app._loadToken++;
+          if (how === 'cut') app._resetNavStack();
+        }
+      });
+      const out = { findings: {} };
+      if (r.cut) out.cut = true;
+      return out;
+    };
+    const res = await app._innerAnalyzeFile(scan, { name: 'm.zip' }, new ArrayBuffer(1));
+    assert.ok(res && !res.cut, how);
+    assert.equal(tries, 2, how);
+    assert.equal(scan.budget.bytes, 100, how);
+    assert.equal(scan.decodeBudget.used, 10, how);
   }
 });

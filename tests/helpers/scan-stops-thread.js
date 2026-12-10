@@ -30,7 +30,18 @@
 // report node once the scan is done, how many gates and analyses its scan
 // had, how many times it started again, and where the load's budgets
 // ended (`budgets`: the archive budget's entries and bytes, the decode
-// budget's bytes and the units of its clock).
+// budget's bytes and the units of its clock), and the scan's own
+// (`scanBudgets`, the same).
+//
+// `{ how: 'load', k }` opens `other` as the page opens a file, inside the
+// k-th analysis of the scan, while the scan's budgets
+// are on the App for it: the App's nav stack is reset (`_resetNavStack`,
+// which resets the budgets on the App), and the load takes the budgets it
+// then finds on the App (`window.app`), as the page's readers do. `other`
+// is shown in a view of its own, the scan's file hidden; the analysis
+// returns once `other`'s scan has read a file, and the scan's file is
+// shown again once that scan is done. `other` (its root node and its
+// load's `budgets` when its scan was done) is in the reply's `other`.
 // ════════════════════════════════════════════════════════════════════════════
 
 const wt = require('node:worker_threads');
@@ -87,9 +98,14 @@ async function run(req) {
   ctx._innerScanAgain = function (f) { if (f && f.inner && f.inner._restart) out.again++; return again.call(this, f); };
 
   const page = { archive: ctx._archiveBudget, decode: ctx._decodeBudget };
+  const tally = (L) => {
+    const clk = L.decode.clock || {};
+    return { entries: L.archive.entries, bytes: L.archive.bytes, decoded: L.decode.used, units: clk.units || 0 };
+  };
   const top = await analysed(ctx, req.name, req.bytes, page);
   const f = top.f;
-  const other = req.other ? await analysed(ctx, 'other.zip', req.other, { archive: new g.ArchiveBudget(), decode: new g.CodecBudget() }) : null;
+  const lent = !!(plan && plan.how === 'load');
+  const other = req.other && !lent ? await analysed(ctx, 'other.zip', req.other, { archive: new g.ArchiveBudget(), decode: new g.CodecBudget() }) : null;
   const show = (x, buf) => { ctx.findings = x; ctx.currentResult = { buffer: buf }; ctx._innerScanKick(); };
   const keptBytes = () => ctx._innerStoppedList().reduce((n, e) => n + InnerScan.waitOf(e.inner).bytes, 0);
   const room = plan && plan.room != null ? plan.room : Infinity;
@@ -100,7 +116,7 @@ async function run(req) {
   const count = (scan, key) => {
     const st = InnerScan.top(scan);
     let c = counts.get(st);
-    if (!c) counts.set(st, c = { gate: 0, analysis: 0 });
+    if (!c) counts.set(st, c = { gate: 0, analysis: 0, lent: 0 });
     return ++c[key];
   };
   const leave = () => {
@@ -132,8 +148,39 @@ async function run(req) {
     }
     return gate.call(this, scan);
   };
+  // The other file opened as a load of the page's: inside the analysis
+  // (`RenderRoute.run`, below), through the reset on the App's budgets.
+  let window_ = null;
+  let opened = null;
+  const until = async (ok) => { for (let i = 0; i < 100000 && !ok(); i++) await later(5); };
+  async function openOther() {
+    out.left = true;
+    out.leaves++;
+    g.app._resetNavStack();
+    const load = { archive: g.app._archiveBudget, decode: g.app._decodeBudget };
+    const o = await analysed(ctx, 'other.zip', req.other, load);
+    o.load = load;
+    ctx.workspace.entries.push({ view: { frame: { findings: f, currentResult: { buffer: top.buffer } }, navStack: ctx._navStack } });
+    ctx._navStack = [];
+    show(o.f, o.buffer);
+    await until(() => !o.f.inner || o.f.inner.items.length >= 1 || o.f.inner.state === 'done');
+    return o;
+  }
+  const run0 = g.RenderRoute.run;
+  if (lent) {
+    g.RenderRoute.run = async function (...args) {
+      const r = await run0.apply(this, args);
+      if (window_) {
+        window_ = null;
+        opened = await openOther();
+      }
+      return r;
+    };
+  }
   const route = ctx._innerRoute;
   ctx._innerRoute = async function (scan, file, buffer) {
+    if (lent && !opened && !window_ && scan.findings === f && ctx.findings === f
+      && count(scan, 'lent') === plan.k) window_ = scan;
     const r = await route.call(this, scan, file, buffer);
     if (scan.findings === f && ctx.findings === f) {
       out.analyses++;
@@ -146,7 +193,19 @@ async function run(req) {
   try {
     show(f, top.buffer);
     await settle(ctx);
-    if (plan && plan.how === 'workspace' && out.left) {
+    if (lent && opened) {
+      // The other file's scan, to its end; then its load's budgets.
+      await settle(ctx);
+      out.other = {
+        state: opened.f.inner ? opened.f.inner.state : null,
+        budgets: tally(opened.load),
+        root: JSON.stringify(LoupeReport.build({
+          findings: opened.f, name: 'other.zip', size: opened.buffer.byteLength,
+          format: { id: opened.res.dispatchId || null, tag: opened.res.formatTag || null },
+        }).root),
+      };
+    }
+    if (plan && (plan.how === 'workspace' || lent) && out.left) {
       const e = ctx.workspace.entries.pop();
       ctx.workspace.entries.push({ view: { frame: { findings: ctx.findings, currentResult: ctx.currentResult }, navStack: ctx._navStack } });
       ctx._navStack = e.view.navStack;
@@ -155,11 +214,12 @@ async function run(req) {
     }
   } finally {
     InnerScan.limits = saved;
+    g.RenderRoute.run = run0;
   }
   out.state = f.inner.state;
   out.spent = { files: f.inner.spent.files, bytes: f.inner.spent.bytes };
-  const clk = page.decode.clock || {};
-  out.budgets = { entries: page.archive.entries, bytes: page.archive.bytes, decoded: page.decode.used, units: clk.units || 0 };
+  out.budgets = tally(page);
+  out.scanBudgets = tally(InnerScan.budgetsOf(f.inner));
   out.root = JSON.stringify(LoupeReport.build({
     findings: f, name: req.name, size: top.buffer.byteLength,
     format: { id: top.res.dispatchId || null, tag: top.res.formatTag || null },
