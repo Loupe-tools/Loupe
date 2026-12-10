@@ -5181,8 +5181,10 @@ const JsEval = (() => {
     // A value as the pieces `World` reads (script-eval.js): its known text,
     // and for each part not known where it came from (a number's: what it
     // only depends on).
-    pieces(v) {
-      const W = 4096;
+    // (`whole`: strings as they are, for what a file holds; else each at
+    // most 4 096 characters, what is said of it.)
+    pieces(v, whole) {
+      const W = whole ? Infinity : 4096;
       if (typeof v === 'string') { this.b.work(Math.min(v.length, W)); return [v.length > W ? v.slice(0, W) : v]; }
       if (v === undefined || v === null || typeof v === 'number' || typeof v === 'boolean') return [String(v)];
       if (isT(v, 'host') && v.p.has(H_VALUE)) return this.pieces(v.p.get(H_VALUE));
@@ -5976,7 +5978,7 @@ const JsEval = (() => {
       if (ts.mode !== 'r') {
         if (key === 'write' || key === 'writeline' || key === 'writeblanklines') {
           if (ts.done) throw new Thrown(unk(node));
-          const add = key === 'writeblanklines' ? [typeof args[0] === 'number' && args[0] >= 0 && args[0] <= 4096 ? '\r\n'.repeat(args[0]) : { o: null }] : this.pieces(args[0]).concat(key === 'writeline' ? ['\r\n'] : []);
+          const add = key === 'writeblanklines' ? [typeof args[0] === 'number' && args[0] >= 0 && args[0] <= 4096 ? '\r\n'.repeat(args[0]) : { o: null }] : this.pieces(args[0], true).concat(key === 'writeline' ? ['\r\n'] : []);
           let len = ts.len;
           for (const x of add) if (typeof x === 'string') len += x.length;
           if (len > this.b.maxString) fail();
