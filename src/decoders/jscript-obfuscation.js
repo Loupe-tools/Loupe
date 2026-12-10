@@ -3034,8 +3034,9 @@ const JsEval = (() => {
         if (e instanceof BudgetError || isStackError(e)) throw e;
         if (!(e instanceof Thrown) && e !== FAIL) throw e;
         // A `throw` in an arm: what follows may not run, and a `catch`
-        // around it may. (One no `catch` is around may end the script.)
-        if (e instanceof Thrown && this.tryDepth === 0) this.mayEnded = true;
+        // around it may. (One no `catch` is around may end the script: a
+        // failure, `null.x = 1`, as a `throw`.)
+        if (this.tryDepth === 0) this.mayEnded = true;
         this.frame.maybeRet = true;
         this.frame.exits = (this.frame.exits || 0) + 1;
         this.mayThrow();
@@ -3629,7 +3630,7 @@ const JsEval = (() => {
           // holds what it held and `v`, `lostFrom`.)
           const st = (isT(o, 'arr') || isT(o, 'obj')) && !o.p ? { a: isT(o, 'arr') ? o.a.slice(0, ORIGIN_ITEMS) : null, p: isT(o, 'obj') ? o.p : null } : null;
           this.anyKey(o);
-          if (st && lostObj(o)) { this.lostFrom(o, [st, { a: [v], p: null }]); if (o.a === undefined && !(st.a && st.a.length) && !(st.p && st.p.size) && this.oOf(v)) o.pure = true; }
+          if (st && lostObj(o)) { this.lostFrom(o, [st, { a: [v], p: null }]); o.holes = true; if (o.a === undefined && !(st.a && st.a.length) && !(st.p && st.p.size) && this.oOf(v)) o.pure = true; }
           return;
         }
         // (A write through a value not known: not followed.)
@@ -3746,7 +3747,30 @@ const JsEval = (() => {
       }
     }
 
-    hostSet(o, key) { if (o.proto) this.loseBuiltins(key, o.proto); }
+    hostSet(o, key, v) {
+      if (o.proto) this.loseBuiltins(key, o.proto);
+      // (A file's or a folder's Name set: it is renamed, in its folder.)
+      if (o.com && key === 'name' && (o.name === 'fso-file' || o.name === 'fso-folder')) this.renameHost(o, v);
+    }
+
+    renameHost(o, v) {
+      const W = this.world;
+      const opt = this.effOpt(null);
+      if (o.name === 'fso-file') {
+        const ps = this.hg(o, H_PATH);
+        if (!ps || ps === GONE) return;
+        const to = ScriptEval.renamed(ps.p, this.pieces(v));
+        W.copy('File.Name', ps.p, to, opt, true);
+        this.hs(o, H_PATH, { st: true, p: to });
+        return;
+      }
+      const p = this.pieces(o.p.get(H_VALUE));
+      W.copyTree('Folder.Name', p, ScriptEval.renamed(p, this.pieces(v)), opt, true, false);
+      o.p.set(H_VALUE, unk(LOST));
+    }
+
+    // Does a destination name the folder something goes in (`C:\\u\\`)?
+    intoFolder(p) { const l = p[p.length - 1]; return typeof l === 'string' && /[\\/]$/.test(l); }
 
     evNary(node, scope) {
       const op = node.op;
@@ -4587,7 +4611,9 @@ const JsEval = (() => {
         if (k === 'length') return this.depends(node, o.o, true);
         const ko = unkKey(k) ? this.world.depend(this.oOf(k)) : null;
         const lo = lostObj(o) ? o.of || o : null;
-        return this.tag(lo && !lo.pure ? this.computed(node, lo.o) : this.derived(node, lo ? lo.o : o.o), ko);
+        // (An item of one written at a place not known may be another
+        // item, or none: only maybe what it was given, `holes`.)
+        return this.tag(lo ? (!lo.pure ? this.computed(node, lo.o) : lo.holes ? this.tag(unk(node), this.world.maybe(this.world.derive(lo.o))) : this.derived(node, lo.o)) : this.derived(node, o.o), ko);
       }
       if (unkKey(k)) {
         if (lostObj(k)) this.convLost();
@@ -5342,6 +5368,18 @@ const JsEval = (() => {
           if (key === 'openastextstream') { const m = comNum(args[0]); return this.textStream(p, m === 2 ? 'w' : m === 8 ? 'a' : m === undefined || m === 1 ? 'r' : null, node); }
           break;
         }
+        case 'fso-folder': {
+          // (A folder: every file under it, `World.copyTree`.)
+          const p = this.pieces(o.p.get(H_VALUE));
+          if (key === 'delete') { W.effect('write', 'Folder.Delete', [p], this.effOpt(node)); W.remove(p, true); return undefined; }
+          if (key === 'copy' || key === 'move') {
+            const to = this.pieces(args[0]);
+            W.copyTree(key === 'copy' ? 'Folder.Copy' : 'Folder.Move', p, to, this.effOpt(node), key === 'move', this.intoFolder(to));
+            if (key === 'move') o.p.set(H_VALUE, unk(LOST));
+            return undefined;
+          }
+          break;
+        }
         case 'fso-ts': return this.tsCall(o, key, args, node);
         case 'wsh-env': if (key === 'item') return this.envValue(args[0]); break;
         case 'wsh-folders': if (key === 'item') return this.folderValue(args[0]); break;
@@ -5489,8 +5527,9 @@ const JsEval = (() => {
       return { t: 'part', p: out };
     }
 
-    // A command line run. (`Run` expands the %NAME% in it first.)
-    execEff(api, v, node) {
+    // A command line run. (`Run` expands the %NAME% in it first.) `wait`:
+    // the script waits for it to end (`Run`'s third argument).
+    execEff(api, v, node, wait) {
       let p = this.pieces(v);
       if (api === 'WScript.Shell.Run') {
         const out = [];
@@ -5500,7 +5539,9 @@ const JsEval = (() => {
         }
         p = out;
       }
-      this.world.run('exec', api, p, this.effOpt(node));
+      const opt = this.effOpt(node);
+      if (wait) opt.wait = true;
+      this.world.run('exec', api, p, opt);
     }
 
     isWinHttp(o) { return o.name.includes('winhttp'); }
@@ -5510,8 +5551,9 @@ const JsEval = (() => {
       const id = o.name.slice(o.name.indexOf(':') + 1);
       const name = id.startsWith('winhttp') ? 'WinHttp.WinHttpRequest' : id.startsWith('msxml2.serverxmlhttp') ? 'MSXML2.ServerXMLHTTP' : id.startsWith('microsoft') ? 'Microsoft.XMLHTTP' : 'MSXML2.XMLHTTP';
       if (key === 'open') {
-        // (XMLHTTP opens asynchronous unless told; WinHttp synchronous.)
-        const a = args.length > 2 ? comBool(args[2]) : !id.startsWith('winhttp');
+        // (XMLHTTP opens asynchronous unless told; ServerXMLHTTP and
+        // WinHttp synchronous.)
+        const a = args.length > 2 ? comBool(args[2]) : !id.startsWith('winhttp') && !id.startsWith('msxml2.serverxmlhttp');
         this.hs(o, H_REQ, { st: true, method: this.pieces(args[0]), url: this.pieces(args[1]), async: a === null ? null : !!a, headers: [] });
         this.hs(o, H_NEED, null);
         return undefined;
@@ -5536,7 +5578,7 @@ const JsEval = (() => {
         if (unopened) { opt.when = opt.when === 'uncalled' ? 'uncalled' : 'may'; this.mayThrow(); }
         const body = args.length && args[0] !== undefined && args[0] !== null ? this.pieces(args[0]) : null;
         const ns = [];
-        let async = false;
+        let async = false, unsure = false;
         for (const st of sts) {
           // (The method as the object sends it, upper case: what stands
           // for a part not known is written as it is.)
@@ -5549,12 +5591,14 @@ const JsEval = (() => {
           // (A request built from an earlier answer: that answer is used
           // by it, the chain's next step.)
           for (const x of W.originsIn(body ? st.url.concat(body) : st.url) || []) W.use(x, 'net', ei, { api: name + '.send', when: opt.when });
-          if (st.async !== false) async = true;
+          if (st.async === true) async = true; else if (st.async !== false) unsure = true;
         }
         // (Sent asynchronously, or maybe: its answer is not there when
         // `send` returns; a wait gives it, `readyState`, `sleep`.)
         const winhttp = this.isWinHttp(o);
-        this.hs(o, H_NEED, { st: true, ns, ready: async ? 'no' : 'yes' });
+        // (Whether it was sent asynchronously not known: it may be.)
+        this.hs(o, H_NEED, { st: true, ns, ready: async ? 'no' : unsure ? 'may' : 'yes' });
+        if (unsure) async = true;
         if (async && this.pending.length < 16 && !this.pending.includes(o)) this.pending.push(o);
         const h = o.p.get('onreadystatechange');
         if (winhttp || async || !(isT(h, 'fn') || isT(h, 'native'))) return undefined;
@@ -5818,6 +5862,8 @@ const JsEval = (() => {
           const dOpen = this.hgAll(d, H_OPEN);
           if (dOpen !== GONE && !dOpen.includes(true)) throw new Thrown(unk(node));
           const n = args.length > 1 ? comNum(args[1]) : -1;
+          // (From its end: nothing is copied.)
+          if (pos === END || (known && typeof pos === 'number' && pos >= buf.b.length)) return undefined;
           const db = this.bufOf(d), dp = this.posOf(d);
           if (known && typeof pos === 'number' && n !== null && n >= -1 && db && db.b && typeof dp === 'number' && dp <= db.b.length && this.typeOf(d) === type) {
             const e = n === -1 ? buf.b.length : Math.min(buf.b.length, pos + (type === 2 && /^(?:unicode|utf-16|utf-16le)$/i.test(String(o.p.get('charset') || 'Unicode')) ? 2 * n : n));
@@ -5851,7 +5897,7 @@ const JsEval = (() => {
       const W = this.world;
       switch (key) {
         case 'run':
-          this.execEff('WScript.Shell.Run', args[0], node);
+          this.execEff('WScript.Shell.Run', args[0], node, args.length > 2 && comBool(args[2]) === true);
           // (It gives the command's exit code when told to wait for it.)
           return args.length > 2 && comBool(args[2]) !== false ? unk(node) : 0;
         case 'exec': this.execEff('WScript.Shell.Exec', args[0], node); return this.newHost('wsh-exec');
@@ -5944,6 +5990,11 @@ const JsEval = (() => {
           W.effect('write', 'Scripting.FileSystemObject.' + (key === 'deletefile' ? 'DeleteFile' : 'DeleteFolder'), [p], this.effOpt(node));
           // (A folder: every file under it.)
           W.remove(p, key === 'deletefolder');
+          return undefined;
+        }
+        case 'copyfolder': case 'movefolder': {
+          const to = this.pieces(args[1]);
+          W.copyTree(key === 'copyfolder' ? 'Scripting.FileSystemObject.CopyFolder' : 'Scripting.FileSystemObject.MoveFolder', this.pieces(args[0]), to, this.effOpt(node), key === 'movefolder', this.intoFolder(to));
           return undefined;
         }
         case 'createfolder':

@@ -1277,6 +1277,24 @@ const ScriptEval = (() => {
       case 'msiexec':
         for (let k = from + 1; k < ws.length; k++) { const a = arg(k); if (a !== null && /^[-/](?:i|package|a|j[mu]?)$/i.test(a)) { file(k + 1, name); return; } }
         return;
+      // cmd.exe's own commands on files, in its line only: a file deleted
+      // (`gone`), or moved, renamed or copied (`from`, `to`, `by` the
+      // command); one they name in a shape not read, maybe gone.
+      case 'del': case 'erase': case 'move': case 'ren': case 'rename': case 'copy': {
+        if (!by || !by.startsWith('cmd')) return;
+        const files = [];
+        for (let k = from + 1; k < ws.length && files.length < 16; k++) {
+          const a = arg(k);
+          if (a !== null && /^\//.test(a)) continue;
+          files.push(ws[k].p);
+        }
+        const plus = files.some(p => p.some(x => typeof x === 'string' && x.includes('+')));
+        if (name !== 'del' && name !== 'erase' && files.length === 2 && !plus) {
+          out.push({ role: 'from', p: files[0], by: name });
+          out.push({ role: 'to', p: files[1], by: name });
+        } else for (const p of files) out.push({ role: 'gone', p, by: name });
+        return;
+      }
       case 'node': case 'python': case 'python3': case 'pythonw': case 'py': case 'bash': case 'sh': case 'perl': case 'ruby':
         for (let k = from + 1; k < ws.length; k++) {
           const a = arg(k);
@@ -1301,6 +1319,24 @@ const ScriptEval = (() => {
     return p === pat.length;
   }
 
+  // Where a file copied or moved to `to` (pieces) lands: in the folder
+  // `to` names when it ends with `\`, under the name it had.
+  function destOf(from, to) {
+    const l = to[to.length - 1];
+    if (typeof l !== 'string' || !/[\\/]$/.test(l)) return to;
+    const f = from[from.length - 1];
+    if (typeof f !== 'string') return to.concat([{ o: null }]);
+    return to.concat([f.slice(Math.max(f.lastIndexOf('\\'), f.lastIndexOf('/')) + 1)]);
+  }
+  // A file renamed to `name` (`ren`, `File.Name`): in its own folder.
+  function renamed(from, name) {
+    let i = from.length - 1;
+    while (i >= 0 && !(typeof from[i] === 'string' && /[\\/]/.test(from[i]))) i--;
+    if (i < 0) return name;
+    const s = from[i];
+    return from.slice(0, i).concat([s.slice(0, Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/')) + 1)], name);
+  }
+
   class World {
     constructor(budget) {
       this.b = budget;
@@ -1313,6 +1349,8 @@ const ScriptEval = (() => {
       this.extra = new Map();
       this.more = { effects: {}, needs: {}, refs: 0, files: 0, fileText: 0, uses: 0 };
       this.serial = 0;
+      // (Keys of files kept that have a part not known: `alikeKeys`.)
+      this.vague = new Set();
       this.room = new Map();
       this.fileText = 0;
       // The files written: by default a map; an evaluator that follows
@@ -1642,6 +1680,10 @@ const ScriptEval = (() => {
     put(path, st) {
       const k = this.key(path);
       if (k === null) return;
+      this.putKey(k, st);
+    }
+
+    putKey(k, st) {
       if (st && (st.text !== null || st.bytes)) {
         const n = st.text !== null ? st.text.length * 2 : st.bytes.length;
         if (this.fileText + n > FILE_TEXT) { this.more.fileText++; st = Object.assign({}, st, { text: null, bytes: null }); } else { this.fileText += n; this.b.hold(n); }
@@ -1653,20 +1695,68 @@ const ScriptEval = (() => {
         return;
       }
       this.b.work(k.length);
+      // (A file this may be, by a path that cannot be told apart from
+      // its own, may now hold something else.)
+      for (const fk of this.alikeKeys(k)) this.maybeSet(fk, { st: true, path: this.pathOf(fk), o: null, bytes: null, text: null });
       this.fs.set(k, st);
+      if (k.includes('\u0000')) this.vague.add(k);
+    }
+
+    // The keys of files kept that `k` may name too, not itself: one of
+    // the two has a part not known and their names are not two known
+    // names that differ (a wildcard in `k`'s name matches as DeleteFile
+    // reads it).
+    alikeKeys(k) {
+      const out = [];
+      const all = k.includes('\u0000') ? Array.from(this.fs.keys()) : Array.from(this.vague);
+      this.b.work(all.length);
+      const name = (x) => x.slice(x.lastIndexOf('\\') + 1);
+      const nk = name(k);
+      for (const fk of all) {
+        if (fk === k) continue;
+        const nf = name(fk);
+        if (!nk.includes('\u0000') && !nf.includes('\u0000')) {
+          if (/[*?]/.test(nk) ? nk.length <= 256 && nf.length <= 512 && !globMatch(nk, nf) : nk !== nf) continue;
+        }
+        const g = this.fs.get(fk);
+        if (g && g.some(x => x && x.st)) out.push(fk);
+      }
+      return out;
+    }
+
+    // What a file kept is shown as: the path its last state was written
+    // at.
+    pathOf(fk) {
+      const g = this.fs.get(fk);
+      const s = g && g.find(x => x && x.st);
+      return s ? s.path : fk;
+    }
+
+    // A file that may now be `st` (a state, or null for gone), or still
+    // what it was.
+    maybeSet(fk, st) {
+      const g = this.fs.get(fk);
+      if (!g) return;
+      if (st === null ? g.includes(null) : g.includes(st)) return;
+      this.fs.may(fk, g.concat([st]));
     }
 
     // A file deleted (`*` and `?` in its name as DeleteFile reads them),
-    // or every file under a folder (`tree`); one whose path is not known
-    // may be any.
-    remove(path, tree) {
+    // or every file under a folder (`tree`, a wildcard in the folder's
+    // name too); one whose path is not known, or cannot be told apart
+    // from a file's, may be that file. `may`: it may have been deleted
+    // (a command that may not have run yet).
+    remove(path, tree, may) {
       const k = this.key(path);
-      if (tree && k !== null) {
-        for (const fk of Array.from(this.fs.keys())) { this.b.work(fk.length); if (fk.startsWith(k + '\\')) this.fs.set(fk, null); }
+      const gone = (fk, sure) => { if (sure && !may) this.fs.set(fk, null); else this.maybeSet(fk, null); };
+      if (k === null) { for (const fk of Array.from(this.fs.keys())) gone(fk, false); return; }
+      if (tree) {
+        for (const [fk] of this.under(k)) gone(fk, !k.includes('\u0000'));
+        if (k.includes('\u0000')) for (const fk of Array.from(this.fs.keys())) gone(fk, false);
         return;
       }
-      if (k === null) { for (const fk of Array.from(this.fs.keys())) { const g = this.fs.get(fk); if (g) this.fs.may(fk, g.includes(null) ? g : g.concat([null])); } return; }
-      if (!/[*?]/.test(k)) { const g = this.fs.get(k); if (!g || !g.every(x => x === undefined)) this.fs.set(k, null); return; }
+      for (const fk of this.alikeKeys(k)) gone(fk, false);
+      if (!/[*?]/.test(k)) { const g = this.fs.get(k); if (!g || !g.every(x => x === undefined)) gone(k, true); return; }
       // (A wildcard: the names it matches, in the folder it names; one too
       // long to match may be any.)
       const at = k.lastIndexOf('\\');
@@ -1674,25 +1764,82 @@ const ScriptEval = (() => {
       for (const fk of Array.from(this.fs.keys())) {
         if (!fk.startsWith(dir) || fk.slice(dir.length).includes('\\')) continue;
         const name = fk.slice(dir.length);
-        if (name.length > 512 || pat.length > 256) { const g = this.fs.get(fk); if (g) this.fs.may(fk, g.includes(null) ? g : g.concat([null])); continue; }
+        if (name.length > 512 || pat.length > 256) { gone(fk, false); continue; }
         this.b.work(name.length * (1 + (pat.split('*').length - 1)) + pat.length);
-        if (globMatch(pat, name)) this.fs.set(fk, null);
+        if (globMatch(pat, name)) gone(fk, true);
       }
     }
 
-    // A file copied (`move`: and the first one gone).
-    copy(api, from, to, opt, move) {
+    // The files kept under folder `k` (a wildcard in its last name, as
+    // FileSystemObject reads one): `[key, the folder's name, the rest]`.
+    under(k) {
+      const out = [];
+      const at = k.lastIndexOf('\\');
+      const wild = /[*?]/.test(k.slice(at + 1));
+      const dir = wild ? k.slice(0, at + 1) : k + '\\';
+      const pat = k.slice(at + 1);
+      for (const fk of Array.from(this.fs.keys())) {
+        this.b.work(fk.length);
+        if (!fk.startsWith(dir)) continue;
+        if (!wild) { out.push([fk, pat, fk.slice(dir.length)]); continue; }
+        const j = fk.indexOf('\\', dir.length);
+        if (j < 0) continue;
+        const name = fk.slice(dir.length, j);
+        if (name.length > 512 || pat.length > 256) continue;
+        this.b.work(name.length * (1 + (pat.split('*').length - 1)) + pat.length);
+        if (globMatch(pat, name)) out.push([fk, name, fk.slice(j + 1)]);
+      }
+      return out;
+    }
+
+    // A folder copied or moved (`move`): each file under it, under the
+    // new one (`into`: `to` is the folder it goes in, as when it ends
+    // with `\`).
+    copyTree(api, from, to, opt, move, into) {
+      const kf = this.key(from), kt = this.key(to);
+      this.effect('write', api, [from, to], opt);
+      if (kf === null || kt === null) { this.remove(from, true, !move); return; }
+      const wild = /[*?]/.test(kf.slice(kf.lastIndexOf('\\') + 1));
+      let tt = this.text(to, 'effect:write', true).text;
+      let e = tt.length;
+      while (e > 0 && (tt[e - 1] === '\\' || tt[e - 1] === '/')) e--;
+      tt = tt.slice(0, e);
+      for (const [fk, name, rest] of this.under(kf)) {
+        const g = this.fs.get(fk);
+        const sts = g ? g.filter(x => x && x.st) : [];
+        const tail = (wild || into ? name + '\\' : '') + rest;
+        const nk = kt + '\\' + tail;
+        if (sts.length === 1 && sts.length === g.length) this.putKey(nk, Object.assign({}, sts[0], { path: tt + '\\' + tail }));
+        else if (sts.length) { let os = null; for (const s of sts) os = this.union(os, s.o); this.putKey(nk, { st: true, path: tt + '\\' + tail, o: os ? this.maybe(os) : null, bytes: null, text: null }); }
+        if (move) this.fs.set(fk, null);
+      }
+    }
+
+    // A file copied (`move`: and the first one gone). `ei`: the effect
+    // it is part of (a command line's), else one of its own; `may`: it
+    // may not have happened yet (the copy may be there, or what was).
+    copy(api, from, to, opt, move, ei, may) {
       const f = this.file(from);
       let c;
       if (!f) c = { o: null };
       else if (f.states.length === 1 && !f.may) c = f.states[0];
       else { let os = null; for (const s of f.states) os = this.union(os, s.o); c = { o: os ? this.maybe(os) : null }; }
-      const ei = this.effect('write', api, [from, to], opt);
+      if (ei === undefined) ei = this.effect('write', api, [from, to], opt);
       const t = this.text(to, 'effect:write', true).text;
-      if (ei >= 0 && !this.effects[ei].content) this.effects[ei].content = this.describe(c);
-      for (const x of c.o || []) this.use(x, 'write', ei, { file: t, api, when: opt && opt.when });
-      if (move) this.remove(from);
-      this.put(to, { st: true, path: t, o: c.o || null, bytes: c.bytes || null, text: typeof c.text === 'string' ? c.text : null });
+      if (ei >= 0 && !this.effects[ei].content && api) this.effects[ei].content = this.describe(c);
+      for (const x of c.o || []) this.use(x, 'write', ei, { file: t, api, when: opt && opt.when, may });
+      if (move) this.remove(from, false, may);
+      const st = { st: true, path: t, o: c.o || null, bytes: c.bytes || null, text: typeof c.text === 'string' ? c.text : null };
+      if (!may) { this.put(to, st); return ei; }
+      const k = this.key(to);
+      if (k === null) return ei;
+      const g = this.fs.get(k);
+      if (!g) return ei;
+      st.bytes = null;
+      st.text = null;
+      this.putKey(k, st);
+      const now = this.fs.get(k);
+      if (now && now.includes(st)) this.fs.may(k, g.concat([st]));
       return ei;
     }
 
@@ -1712,9 +1859,21 @@ const ScriptEval = (() => {
       const ei = this.effect('exec', api, [pieces], opt);
       const spans = launch(pieces);
       const seen = new Set();
+      // (cmd.exe's commands on files act on the files kept: for sure only
+      // when the script waits for the command, `wait`, on its way.)
+      const sure = !!(opt && opt.wait) && (!when || when === 'runs');
+      let src = null;
       for (const s of spans) {
         for (const p of s.p) if (p && typeof p === 'object') seen.add(p);
-        for (const x of this.originsIn(s.p) || []) this.use(x, 'exec', ei, { as: s.role, by: s.by, api, when });
+        const file = s.role === 'gone' || s.role === 'from' || s.role === 'to';
+        for (const x of this.originsIn(s.p) || []) this.use(x, 'exec', ei, { as: file ? 'arg' : s.role, by: s.by, api, when });
+        if (s.role === 'gone') { this.remove(s.p, false, !sure); continue; }
+        if (s.role === 'from') { src = s; continue; }
+        if (s.role === 'to') {
+          if (src) this.copy(null, src.p, s.by === 'ren' || s.by === 'rename' ? renamed(src.p, s.p) : destOf(src.p, s.p), opt, s.by !== 'copy', ei, !sure);
+          src = null;
+          continue;
+        }
         if (s.role === 'code') continue;
         // The file it names: what the script saved there; or one a value
         // names (`GetFile(p).ShortPath`, a `ref`).
@@ -1836,7 +1995,7 @@ const ScriptEval = (() => {
 
   return {
     BudgetError, makeBudget, sizeOf, own, lastIndex, TextBuf, isStackError, regexShape, regexCost, regexTree, regexWays, gramFilter, keywordsIn, iocCore, MARK, cutAtPlaceholder, knownWords, isText, telling, now, LARGE, VISIT_STEPS,
-    codeSize, hides, sinks, pageSinks, SHAPES, makeWorld, statements, launch, runs, worldCut, EFFECT_KINDS, UNKNOWN_TEXT,
+    codeSize, hides, sinks, pageSinks, SHAPES, makeWorld, statements, launch, runs, worldCut, destOf, renamed, EFFECT_KINDS, UNKNOWN_TEXT,
     TOKEN_BYTES, TREE_BYTES, SLOT_BYTES, OBJECT_BYTES, MAX_NEST, NOVELTY_WORK, NOVEL_TEXT, LAYER_TEXT,
   };
 })();
