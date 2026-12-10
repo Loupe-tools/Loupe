@@ -1189,9 +1189,11 @@ const InnoInstaller = (() => {
       const ctl = this._ctl();
       let out;
       if (item.kind === 'program') out = await this._program(path, limit, ctl);
-      else if (item.kind === 'blob') { const x = this.m.blobs[item.index]; out = this.m.data.slice(x.at, x.at + x.n); }
+      else if (item.kind === 'blob') { const x = this.m.blobs[item.index]; out = x.bytes ? x.bytes.slice() : this.m.data.slice(x.at, x.at + x.n); }
       else out = await this._file(item, path, limit, ctl);
-      this.last = { key: item.key, out };
+      // Kept for the files that share a location (read one after another);
+      // the program and the setup data's pieces are not read twice.
+      this.last = item.kind === 'file' ? { key: item.key, out } : null;
       return this._hand(out, path);
     }
 
@@ -1826,6 +1828,12 @@ const InnoInstaller = (() => {
       info.stops.push(fmt(encrypted) + ' files are in encrypted chunks');
       out.incomplete.push({ what: 'files of the Inno Setup installer are encrypted', why: fmt(encrypted) + ' files lie in chunks encrypted with its password: Loupe lists them and does not read them', severity: 'info', unsupported: true });
     }
+    // What the setup data's pieces are read from: the decoded block, or,
+    // when they are a small part of it, copies of their own (the block is
+    // then let go).
+    let blobBytes = 0;
+    for (const x of model.blobs) blobBytes += x.n;
+    if (blobBytes <= d1.length / 2) { for (const x of model.blobs) x.bytes = d1.slice(x.at, x.at + x.n); model.data = null; }
     // The members, their paths unique together.
     const names = InnerFiles.uniquePaths(['[Inno Setup script].iss'].concat(list.map(x => x.path), fileAdds.map(x => x[0]))).slice(1);
     list.forEach((x, k) => {
@@ -1937,7 +1945,7 @@ const InnoInstaller = (() => {
     if (t.sizeExe > cap) return { why: 'its Setup program is over the ' + Codecs.fmtSize(cap) + ' Loupe reads of one file' };
     const blk = readBlock(bytes, t.offExe, t.sizeExe, { budget: db || null, deadline: Date.now() + lim('INNO_SETUP_MS', 5000), maxWindow: Math.max(4096, t.sizeExe) });
     if (blk.error || !blk.data || blk.data.length !== t.sizeExe) return { why: 'its Setup program did not unpack (' + (blk.error || 'a short block') + ')' };
-    const b = blk.data.slice();
+    const b = blk.data;
     unfilter(b, 0);
     if (Codecs.crc32(b, 0, b.length) !== (t.crcExe >>> 0)) return { why: 'its Setup program does not match the CRC its loader gives' };
     // The version Setup writes to its log ("Inno Setup version 5.6.1
