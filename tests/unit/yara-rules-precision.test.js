@@ -763,3 +763,16 @@ test('PowerShell_WMI_Event_Persistence: the subscription\'s classes, not a list 
   assert.ok(!fired(utf8(words), 'plaintext').has('PowerShell_WMI_Event_Persistence'));
   assert.ok(!fired(utf8('"Register-WmiEvent","Cmdlet"\n"Set-WmiInstance","Cmdlet"\n'), 'plaintext').has('PowerShell_WMI_Event_Persistence'));
 });
+
+test('PE_AutoIT_Compiled: the interpreter\'s own marker, not the word "AutoIt" in a program', () => {
+  const pe = (body) => Uint8Array.from(Buffer.concat([Buffer.from('MZ\x90\x00', 'latin1'), Buffer.alloc(60), body]));
+  // An editor that names the languages it highlights, in a menu and in a
+  // list of lexers.
+  const names = Buffer.concat([Buffer.from('AutoIt\u0000AutoHotkey\u0000Batch\u0000', 'utf16le'), Buffer.from('autoit AutoIt3 au3 AU3!', 'latin1')]);
+  assert.ok(!fired(pe(names), 'pe').has('PE_AutoIT_Compiled'));
+  // The 16 bytes every AutoIt interpreter looks for its script by, and
+  // its version resource.
+  const guid = Buffer.from('A3484BBE986C4AA9994C530A86D6487D', 'hex');
+  assert.ok(fired(pe(Buffer.concat([Buffer.alloc(32), guid, Buffer.from('AU3!EA06', 'latin1')])), 'pe').has('PE_AutoIT_Compiled'));
+  assert.ok(fired(pe(Buffer.from('FileDescription\u0000AutoIt v3 Script\u0000', 'utf16le')), 'pe').has('PE_AutoIT_Compiled'));
+});
