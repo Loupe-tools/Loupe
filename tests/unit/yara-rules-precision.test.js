@@ -747,3 +747,19 @@ test('RTF_Obfuscated_Header: escaped ASCII, not escaped bytes of localised text'
   assert.ok(!fired(rtf("\\'cf\\'f0\\'e8\\'e2\\'e5\\'f2"), 'rtf').has('RTF_Obfuscated_Header'));
   assert.ok(!fired(rtf("\\f1\\'83\\'7d\\'83\\'43\\'83\\'4e\\'83\\'8d\\'83\\'5c\\'83\\'74"), 'rtf').has('RTF_Obfuscated_Header'));
 });
+
+test('PowerShell_WMI_Event_Persistence: the subscription\'s classes, not a list of cmdlet names', () => {
+  // A filter bound to a consumer is the persistence; the classes name it.
+  const sub = [
+    '$f = Set-WmiInstance -Namespace root\\subscription -Class __EventFilter -Arguments @{ Name = "f"; Query = $q }',
+    '$c = Set-WmiInstance -Namespace root\\subscription -Class CommandLineEventConsumer -Arguments @{ Name = "c" }',
+    'Set-WmiInstance -Namespace root\\subscription -Class __FilterToConsumerBinding -Arguments @{ Filter = $f; Consumer = $c }',
+  ].join('\n');
+  assert.ok(fired(utf8(sub), 'ps1').has('PowerShell_WMI_Event_Persistence'));
+  assert.ok(fired(utf8('New-CimInstance -ClassName __EventFilter ...\nNew-CimInstance -ClassName ActiveScriptEventConsumer ...'), 'ps1').has('PowerShell_WMI_Event_Persistence'));
+  // Every cmdlet's name in a row (an editor's completion list, a help
+  // index, a test of the default commands) is no subscription.
+  const words = '<KeyWord name="Register-WmiEvent" />\n<KeyWord name="Remove-WmiObject" />\n<KeyWord name="Set-WmiInstance" />\n';
+  assert.ok(!fired(utf8(words), 'plaintext').has('PowerShell_WMI_Event_Persistence'));
+  assert.ok(!fired(utf8('"Register-WmiEvent","Cmdlet"\n"Set-WmiInstance","Cmdlet"\n'), 'plaintext').has('PowerShell_WMI_Event_Persistence'));
+});

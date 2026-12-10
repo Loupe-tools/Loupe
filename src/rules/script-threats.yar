@@ -589,8 +589,7 @@ rule PowerShell_WMI_Event_Persistence
         $a     = "__EventFilter" nocase
         $b     = "CommandLineEventConsumer" nocase
         $c     = "__FilterToConsumerBinding" nocase
-        $d     = "Register-WmiEvent" nocase
-        $e     = "Set-WmiInstance" nocase
+        $d     = "ActiveScriptEventConsumer" nocase
 
     condition:
         2 of them
