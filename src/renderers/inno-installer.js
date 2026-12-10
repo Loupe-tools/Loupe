@@ -25,9 +25,13 @@
 //            counts, the entries (kept up to FACT_ROWS a kind), the Pascal
 //            script's functions, imports and strings, what was not read
 //   script   the listing as a file inside (InnerFiles entry, kind 'iss')
-//   members  the Setup program, the DLLs in the setup data, the files the
-//            [Files] entries name, InnerFiles entries in the order their
-//            data lies: each `read()` decodes what it needs
+//   members  the Setup program; what the setup data carries that is a
+//            file of its own (the DLLs Setup writes and loads, the licence
+//            and information texts, each language's messages and texts,
+//            every wizard image, and the compiled Pascal script when its
+//            listing is not whole), each named by its bytes; the files the
+//            [Files] entries name, in the order their data lies: InnerFiles
+//            entries, each `read()` decoding what it needs
 //   claims   [{ start, end, label }]: what Setup and the loader read and
 //            Loupe read the same way: the setup data (its id, its
 //            encryption header, its two blocks, as far as their streams
@@ -84,25 +88,49 @@
 //   • The setup data's blocks decode to at most INNO_SETUP_BYTES (charged
 //     to the load's decode budget) under a clock of INNO_SETUP_MS; a count
 //     is checked against what the bytes left could hold before a loop.
-//   • Memory is bounded by what is kept: each value at most VALUE_CHARS
-//     characters (a file's name PATH_CHARS), NAME_CHARS in all; FACT_ROWS
-//     entries a kind in the facts (counts exact); MAX_ENTRIES files, and
-//     the file locations those name (the others are read past); the
-//     listing INNO_SCRIPT_CHARS characters, joined every LINES_FLAT lines;
-//     of the Pascal script, IFPS_ITEMS types or procedures (more is a
-//     stop), IFPS_EVENTS calls and strings for its listing, its distinct
-//     strings once each (a repeat is the first's instance).
+//   • Memory is bounded by what is kept, counted in characters as it is
+//     kept, never by a number of items whose size the file chooses. Each
+//     kind of entry ([Setup]'s values, [Run], [Registry], [Files], …) has
+//     an allowance of its own (SHARE units of INNO_ENTRY_CHARS) for its
+//     listing's lines, its facts' rows and its files' names: cheap entries
+//     of one kind never take what another needs. A line is written into
+//     one buffer from the decoded bytes, its values whole, and is made only
+//     if it fits; an entry that does not fit is not kept (the entries after
+//     it still are), counted, and said where its section ends and in one
+//     row; its facts' row says it was not kept. The facts and the card cut
+//     a value at VALUE_CHARS (a file's name at PATH_CHARS) with a mark that
+//     gives its length; FACT_ROWS entries a kind (counts exact); MAX_ENTRIES
+//     files, and the file locations those name (the others are read past);
+//     BLOB_FILES pieces of the setup data as files inside (the rest said).
+//     The Pascal script's walk keeps its listing and its facts within
+//     INNO_SCRIPT_CHARS (see `ifps`); IFPS_ITEMS types or procedures (more
+//     is a stop), whose names are kept as where they lie.
 //   • The Pascal script's walks of a load share one clock, INNO_SCRIPT_MS,
 //     kept on the top of the decode budget's chain (as the NSIS reader's
 //     script clock is); a walk reads it every 256 instructions.
+//   • Every stop of a walk is a row: an entry not kept, a script function
+//     that stops at a byte no instruction starts with, the clock, an
+//     allowance, script bytes no declaration or function covers. The
+//     listing as a file inside is cut at what the contents scan analyses of
+//     a text (INNER_TEXT_BYTES): that cut is a row too, and the listing puts
+//     what the installer runs and changes ([Setup], [Run], [UninstallRun],
+//     [Registry], [INI], [Icons], [Code]) before what it lists in bulk.
 //   • Files are read under the contents scan's per-file cap and clock,
-//     sliced so the thread is handed back every YIELD_MS. A chunk is
-//     decoded front to back once: its decoder is kept between reads in
-//     data order (a read before its place starts it again, charged to the
-//     decode budget); skipped-through bytes are charged to the decode
+//     sliced so the thread is handed back every YIELD_MS. Each file is read
+//     as its own location says (the chunk's start, compressed or stored,
+//     its compressed size, encryption: what Setup does when that file opens
+//     the chunk); locations of one chunk that disagree are said once. A
+//     chunk is decoded front to back once: its decoder is kept between
+//     reads in data order, one chunk's at a time for an installer (and
+//     other installers' let go, but for those of the containers a read is
+//     inside), its window no larger than its files reach; a read of another
+//     chunk lets it go, and a read before its place starts it again (charged
+//     to the decode budget). Skipped-through bytes are charged to the decode
 //     budget, what is handed out to the archive budget. Nothing is decoded
-//     before a file is asked for; a chunk's end is checked when its last
-//     file is read (at most the per-file cap more, keeping nothing).
+//     before a file is asked for. Bytes of a chunk no file location names
+//     before or between its files are known from the locations and said
+//     at once; a chunk's end is checked when its last file is read (at most
+//     the per-file cap more, keeping nothing).
 //
 // Writes nothing to findings itself but what a read finds (damage, a
 // chunk's end); src/exe-contents.js writes the rest. Depends on
@@ -116,7 +144,9 @@ const InnoInstaller = (() => {
   const IDLE_MS = 20000;
   const VALUE_CHARS = 2048;
   const PATH_CHARS = 1024;
-  const NAME_CHARS = 4 * 1024 * 1024;
+  // Pieces of the setup data that are files of their own (texts, images,
+  // messages) listed as files inside; past it they are counted and said.
+  const BLOB_FILES = 1024;
   const FACT_ROWS = 500;
   const LINES_FLAT = 4096;
   // How often (records) the setup data's walk reads its clock.
@@ -201,20 +231,94 @@ const InnoInstaller = (() => {
     if (chars > k) { TEXT[k] = 0x2026; return fromCodes(TEXT, k + 1); }
     return fromCodes(TEXT, k);
   }
-  // A value written into the listing: quoted as Inno Setup writes values
-  // ("…", a quote doubled), and characters that would end a line or turn
-  // the text around shown by their code (⟨U+000A⟩), so a value can never
-  // make the listing show a line the setup data does not hold.
-  function q(s) {
-    let o = '';
-    for (let i = 0; i < s.length; i++) {
-      const c = s.charCodeAt(i);
-      if (c < 0x20 || c === 0x7F || (c >= 0x80 && c < 0xA0) || c === 0x2028 || c === 0x2029 || c === 0xFEFF
-        || (c >= 0x200E && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069)) o += '⟨U+' + c.toString(16).toUpperCase().padStart(4, '0') + '⟩';
-      else if (c === 0x22) o += '""';
-      else o += s[i];
+  // A value as the facts and the card show it: at most `max` characters;
+  // a longer one is cut there with a mark that gives its length (it is
+  // whole in the listing). `r`: [offset, bytes].
+  function cutText(d, r, wide, max) {
+    if (!r) return null;
+    const chars = wide ? r[1] >> 1 : r[1];
+    const s = text(d, r[0], r[1], wide, max);
+    return chars > max ? s + '⟨' + fmt(chars) + ' characters⟩' : s;
+  }
+
+  // A character the listing shows by its code (⟨U+000A⟩), so that a value
+  // can never make the listing show a line the setup data does not hold,
+  // nor read differently from what it holds: controls (C0, C1, DEL), the
+  // soft hyphen, the Arabic letter mark, the Mongolian vowel separator,
+  // zero-width spaces and joiners, direction marks, embeddings, overrides
+  // and isolates, line and paragraph separators, the word joiner and the
+  // invisible operators (U+2060 to U+206F), the byte-order mark, the
+  // interlinear annotation characters, a lone surrogate; and of the astral
+  // planes the tag characters (U+E0000 to U+E007F).
+  const hidden = (c) => c < 0x20 || (c >= 0x7F && c < 0xA0) || c === 0xAD || c === 0x061C || c === 0x180E
+    || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F)
+    || c === 0xFEFF || (c >= 0xFFF9 && c <= 0xFFFB) || (c >= 0xD800 && c <= 0xDFFF);
+
+  // One line of the listing, written into one buffer as it is copied from
+  // the decoded bytes, at most `cap` characters (past it the line is not
+  // made: `done()` gives null), and made into one flat string at its end.
+  // Values are quoted as Inno Setup writes them ("…", a quote doubled) and
+  // the characters above shown by their code.
+  class Buf {
+    constructor() { this.b = new Uint16Array(256); this.n = 0; this.cap = 0; this.over = false; }
+    start(cap) { this.n = 0; this.cap = Math.max(0, cap); this.over = false; return this; }
+    room(k) {
+      if (this.over) return false;
+      if (this.n + k > this.cap) { this.over = true; return false; }
+      if (this.n + k > this.b.length) {
+        const g = new Uint16Array(Math.min(this.cap, Math.max(this.n + k, 2 * this.b.length)));
+        g.set(this.b.subarray(0, this.n));
+        this.b = g;
+      }
+      return true;
     }
-    return '"' + o + '"';
+    c(x) { if (this.room(1)) this.b[this.n++] = x; return this; }
+    s(str) {
+      if (this.room(str.length)) for (let i = 0; i < str.length; i++) this.b[this.n++] = str.charCodeAt(i);
+      return this;
+    }
+    code(cp) { return this.s('⟨U+' + cp.toString(16).toUpperCase().padStart(4, '0') + '⟩'); }
+    one(x) {
+      if (x === 0x22) { this.c(0x22); this.c(0x22); } else if (hidden(x)) this.code(x); else this.c(x);
+    }
+    pair(x, y) {
+      const cp = 0x10000 + ((x - 0xD800) << 10) + (y - 0xDC00);
+      if (cp >= 0xE0000 && cp <= 0xE007F) this.code(cp);
+      else { this.c(x); this.c(y); }
+    }
+    // `n` bytes at `p` of `d` (UTF-16LE, or Windows-1252), unquoted.
+    raw(d, p, n, wide) {
+      if (wide) {
+        const end = p + (n & ~1);
+        for (let i = p; i < end && !this.over; i += 2) {
+          const x = d[i] | (d[i + 1] << 8);
+          if (x >= 0xD800 && x <= 0xDBFF && i + 3 < end) {
+            const y = d[i + 2] | (d[i + 3] << 8);
+            if (y >= 0xDC00 && y <= 0xDFFF) { this.pair(x, y); i += 2; continue; }
+          }
+          this.one(x);
+        }
+      } else {
+        const A = ansiTable();
+        for (let i = p, end = p + n; i < end && !this.over; i++) this.one(A[d[i]]);
+      }
+      return this;
+    }
+    val(d, p, n, wide) { this.c(0x22); this.raw(d, p, n, wide); return this.c(0x22); }
+    // A string of Loupe's own or one already made from the file, quoted.
+    vstr(str) {
+      this.c(0x22);
+      for (let i = 0; i < str.length && !this.over; i++) {
+        const x = str.charCodeAt(i);
+        if (x >= 0xD800 && x <= 0xDBFF && i + 1 < str.length) {
+          const y = str.charCodeAt(i + 1);
+          if (y >= 0xDC00 && y <= 0xDFFF) { this.pair(x, y); i++; continue; }
+        }
+        this.one(x);
+      }
+      return this.c(0x22);
+    }
+    done() { return this.over ? null : fromCodes(this.b, this.n); }
   }
 
   // ── The setup data's blocks ────────────────────────────────────────────
@@ -299,30 +403,16 @@ const InnoInstaller = (() => {
     get left() { return this.d.length - this.p; }
   }
 
-  // What the walk keeps: characters of names and values in all (NAME_CHARS).
-  class Keep {
-    constructor() { this.chars = 0; this.full = false; }
-    take(d, p, n, wide, max) {
-      if (this.full) return null;
-      const s = text(d, p, n, wide, max);
-      this.chars += s.length + 16;
-      if (this.chars > NAME_CHARS) { this.full = true; return null; }
-      return s;
-    }
-  }
-
-  // One record: its strings (those `want` names, kept), its AnsiStrings
-  // (positions), its fixed fields' start. A String of odd length in a
-  // Unicode build is damage, as Setup says.
-  function readRecord(cur, R, want, keep, max) {
+  // One record: where its strings lie (name → [offset, bytes], the
+  // non-empty ones), its AnsiStrings (positions), its fixed fields' start.
+  // Nothing is made of them here: the listing copies them from the bytes.
+  // A String of odd length in a Unicode build is damage, as Setup says.
+  function readRecord(cur, R) {
     const s = {};
     for (const name of R.strings) {
       const n = cur.len();
       if (cur.wide && (n & 1)) throw new Damage('a string of ' + fmt(n) + ' bytes, odd in a Unicode build');
-      if (n && want && (want === true || want.has(name))) {
-        const v = keep.take(cur.d, cur.p, n, cur.wide, name === 'DestName' || name === 'SourceFilename' ? PATH_CHARS : max);
-        if (v !== null) s[name] = v;
-      }
+      if (n) s[name] = [cur.p, n];
       cur.p += n;
     }
     const a = {};
@@ -370,18 +460,19 @@ const InnoInstaller = (() => {
   const hasFlag = (list, suffix) => list.some(n => n.replace(/^[a-z]+/, '') === suffix);
 
   // ── The setup data ─────────────────────────────────────────────────────
-  // The kinds of entry, in the order Setup reads them, with what each
-  // keeps and how its listing line is written.
+  // The kinds of entry, in the order Setup reads them: the section that
+  // lists them, the strings the facts keep of each (the listing writes
+  // every string an entry holds), its share of what entries may keep.
   const COND = ['Components', 'Tasks', 'Languages', 'Check', 'BeforeInstall', 'AfterInstall'];
   const KINDS = [
     { rec: 'LanguageEntry', count: 'NumLanguageEntries', key: 'languages', section: 'Languages', strings: ['Name', 'LanguageName'] },
     { rec: 'CustomMessageEntry', count: 'NumCustomMessageEntries', key: 'messages', section: 'CustomMessages', strings: ['Name', 'Value'] },
-    { rec: 'PermissionEntry', count: 'NumPermissionEntries', key: 'permissions', section: null, strings: [] },
+    { rec: 'PermissionEntry', count: 'NumPermissionEntries', key: 'permissions', section: 'Permissions', strings: [] },
     { rec: 'TypeEntry', count: 'NumTypeEntries', key: 'types', section: 'Types', strings: ['Name', 'Description', 'Languages', 'Check', 'CheckOnce'] },
     { rec: 'ComponentEntry', count: 'NumComponentEntries', key: 'components', section: 'Components', strings: ['Name', 'Description', 'Types', 'Languages', 'Check', 'CheckOnce'] },
     { rec: 'TaskEntry', count: 'NumTaskEntries', key: 'tasks', section: 'Tasks', strings: ['Name', 'Description', 'GroupDescription', 'Components', 'Languages', 'Check'], flags: 'Options' },
     { rec: 'DirEntry', count: 'NumDirEntries', key: 'dirs', section: 'Dirs', strings: ['DirName'].concat(COND), flags: 'Options' },
-    { rec: 'ISSigKeyEntry', count: 'NumISSigKeyEntries', key: 'issigKeys', section: null, strings: [] },
+    { rec: 'ISSigKeyEntry', count: 'NumISSigKeyEntries', key: 'issigKeys', section: 'ISSigKeys', strings: ['RuntimeID', 'PublicX', 'PublicY'] },
     { rec: 'FileEntry', count: 'NumFileEntries', key: 'files', section: 'Files', strings: ['SourceFilename', 'DestName', 'InstallFontName', 'StrongAssemblyName', 'Excludes', 'DownloadISSigSource', 'DownloadUserName', 'DownloadPassword', 'ExtractArchivePassword'].concat(COND), flags: 'Options' },
     { rec: 'IconEntry', count: 'NumIconEntries', key: 'icons', section: 'Icons', strings: ['IconName', 'Filename', 'Parameters', 'WorkingDir', 'IconFilename', 'Comment', 'AppUserModelID'].concat(COND), flags: 'Options' },
     { rec: 'IniEntry', count: 'NumIniEntries', key: 'ini', section: 'INI', strings: ['Filename', 'Section', 'Entry', 'Value'].concat(COND), flags: 'Options' },
@@ -391,30 +482,57 @@ const InnoInstaller = (() => {
     { rec: 'RunEntry', count: 'NumRunEntries', key: 'run', section: 'Run', strings: ['Name', 'Parameters', 'WorkingDir', 'RunOnceId', 'StatusMsg', 'Verb', 'Description', 'OnLog'].concat(COND), flags: 'Options' },
     { rec: 'RunEntry', count: 'NumUninstallRunEntries', key: 'uninstallRun', section: 'UninstallRun', strings: ['Name', 'Parameters', 'WorkingDir', 'RunOnceId', 'StatusMsg', 'Verb', 'Description', 'OnLog'].concat(COND), flags: 'Options' },
   ];
+  // The listing's order: what the installer runs and changes, then the
+  // Pascal script, then what it lists in bulk; each with the characters
+  // its entries may keep (the listing's lines, the facts' rows, the files'
+  // names), in units of INNO_ENTRY_CHARS. Every real installer measured
+  // keeps everything ([Files] of 9,504 entries: 1.7 M characters).
+  const ORDER = ['setup', 'run', 'uninstallRun', 'registry', 'ini', 'icons', 'code', 'files', 'dirs', 'installDelete', 'uninstallDelete',
+    'types', 'components', 'tasks', 'issigKeys', 'languages', 'messages', 'permissions'];
+  const SHARE = { setup: 0.25, run: 1, uninstallRun: 1, registry: 1, ini: 1, icons: 1, files: 4, dirs: 0.25, installDelete: 0.25,
+    uninstallDelete: 0.25, types: 0.25, components: 0.25, tasks: 0.25, issigKeys: 0.25, languages: 0.25, messages: 1, permissions: 0.25 };
   // How a listing line names each string, as the script's parameters are
-  // named.
+  // named ([Run]'s program is its Filename).
   const PARAM = {
-    SourceFilename: 'Source', DestName: 'DestName', Name: 'Name', IconName: 'Name', DirName: 'Name', Subkey: 'Subkey',
-    ValueName: 'ValueName', ValueData: 'ValueData', Filename: 'Filename', Parameters: 'Parameters', WorkingDir: 'WorkingDir',
-    IconFilename: 'IconFilename', LanguageName: 'LanguageName', Value: 'Value',
+    SourceFilename: 'Source', IconName: 'Name', DirName: 'Name',
   };
+  const paramName = (K, name) => (K.rec === 'RunEntry' && name === 'Name' ? 'Filename' : own(PARAM, name) ? PARAM[name] : name);
   const ROOTS = { 0x80000000: 'HKCR', 0x80000001: 'HKCU', 0x80000002: 'HKLM', 0x80000003: 'HKU', 0x80000005: 'HKCC', 1: 'HKA' };
   const rootName = (v) => (v === null ? '?' : own(ROOTS, v >>> 0) ? ROOTS[v >>> 0] : own(ROOTS, (v & 0x7FFFFFFF | 0x80000000) >>> 0) && v !== (v & 0x7FFFFFFF) ? ROOTS[(v | 0x80000000) >>> 0] : '0x' + (v >>> 0).toString(16));
   const SW = { 0: 'hidden', 1: 'normal', 2: 'minimized', 3: 'maximized', 7: 'minimized, not active' };
   const COMPRESS = { cmStored: 'stored', cmZip: 'zlib', cmBzip: 'bzip2', cmLZMA: 'LZMA', cmLZMA2: 'LZMA2', cmZstd: 'zstd' };
+  // The wizard image sets Setup reads (Setup.MainFunc.pas ReadWizardImages):
+  // from 6.7.0 six, from 6.6.0 four, from 5.6.0 two (each a count, then
+  // that many images); before, one image of each kind.
+  const IMAGE_SETS = {
+    6: ['wizard image', 'small wizard image', 'back image', 'wizard image (dark)', 'small wizard image (dark)', 'back image (dark)'],
+    4: ['wizard image', 'small wizard image', 'wizard image (dark)', 'small wizard image (dark)'],
+    2: ['wizard image', 'small wizard image'],
+  };
 
-  // Reads the first block with one layout. { header, kinds, entries
-  // (kept), files, dlls, code, end: exact, lines } or throws SHORT / Damage.
+  // Reads the first block with one layout. { strings (where the header's
+  // lie), kinds ({ n } a kind), nums, code, blobs (what the setup data
+  // carries that is a file of its own: the licence and information texts,
+  // each language's messages and texts, the wizard images, the DLLs Setup
+  // writes and loads: { at, n, name, what, kind }, at most BLOB_FILES;
+  // `blobsMore` counts the rest), left } or throws SHORT / Damage. Each
+  // entry goes to `ctx.entry(K, row, index)` (row: where its strings lie,
+  // its fixed fields read), the header to `ctx.head(record)`; nothing is
+  // kept here.
   function walkSetup(d, lay, ctx) {
     const wide = lay.unicode;
     const cur = new Cur(d, wide);
-    const keep = ctx.keep;
     const H = lay.rec('Header');
     if (!H) throw new Damage('no header layout');
     const deadline = ctx.deadline;
-    const hd = readRecord(cur, H, true, keep, VALUE_CHARS);
-    if (ctx.head) ctx.head(hd.s);
-    const out = { strings: hd.s, counts: {}, kinds: {}, files: [], dlls: [], code: null, ver: lay.ver, timed: false };
+    const hd = readRecord(cur, H);
+    if (ctx.head) ctx.head(hd, H);
+    const out = { strings: hd.s, kinds: {}, blobs: [], blobsMore: 0, blobsMoreBytes: 0, code: null, ver: lay.ver, timed: false };
+    const blob = (at, n, name, what, kind) => {
+      if (!(n > 0)) return;
+      if (out.blobs.length < BLOB_FILES) out.blobs.push({ at, n, name, what, kind });
+      else { out.blobsMore++; out.blobsMoreBytes += n; }
+    };
     const nums = {};
     for (const [name] of H.f) if (/^Num/.test(name)) nums[name] = signed(num(d, hd.base, H, name));
     out.nums = nums;
@@ -423,8 +541,9 @@ const InnoInstaller = (() => {
     out.options = setNames(d, hd.base, H, 'Options');
     out.codeVersion = H.f.has('CompiledCodeVersion') ? num(d, hd.base, H, 'CompiledCodeVersion') : null;
     const cc = hd.a.CompiledCodeText;
-    out.code = cc && cc.n ? d.slice(cc.at, cc.at + cc.n) : null;
-    for (const k of ['LicenseText', 'InfoBeforeText', 'InfoAfterText']) if (hd.a[k] && hd.a[k].n) out.counts[k] = hd.a[k].n;
+    out.code = cc && cc.n ? d.subarray(cc.at, cc.at + cc.n) : null;
+    out.codeAt = cc && cc.n ? cc.at : 0;
+    for (const [k, name, what] of TEXTS) if (hd.a[k]) blob(hd.a[k].at, hd.a[k].n, name, what, 'text');
     let records = 0;
     for (const K of KINDS) {
       const R = lay.rec(K.rec);
@@ -436,21 +555,23 @@ const InnoInstaller = (() => {
       // lengths and its fixed fields.
       const least = 4 * (R.strings.length + R.ansi.length) + R.size;
       if (least > 0 && n > cur.left / least) throw new Damage('it declares ' + fmt(n) + ' ' + K.key + ' entries, more than its ' + fmt(cur.left) + ' bytes left could hold');
-      const want = new Set(K.strings);
-      const list = { n, rows: [] };
-      out.kinds[K.key] = list;
+      out.kinds[K.key] = { n };
       for (let i = 0; i < n; i++) {
         if (++records % CLOCK_RECORDS === 0 && deadline && Date.now() > deadline) throw LATE;
-        const r = readRecord(cur, R, want, keep, VALUE_CHARS);
-        const row = { s: r.s };
+        const r = readRecord(cur, R);
+        if (K.rec === 'LanguageEntry') {
+          const L0 = 'language ' + (i + 1);
+          blob(r.a.Data && r.a.Data.at, r.a.Data && r.a.Data.n, '[Inno Setup ' + L0 + ' messages]', 'the messages of its ' + L0, 'data');
+          for (const [k, name, what] of TEXTS) if (r.a[k]) blob(r.a[k].at, r.a[k].n, name.replace('Inno Setup ', 'Inno Setup ' + L0 + ' '), what + ' of its ' + L0, 'text');
+        }
+        if (!ctx.entry) continue;
+        const row = { s: r.s, a: r.a, R };
         if (K.flags) row.flags = setNames(d, r.base, R, K.flags);
         if (K.rec === 'FileEntry') {
           row.loc = signed(num(d, r.base, R, 'LocationEntry'));
           row.uninst = enumName(d, r.base, R, 'FileType') === 'ftUninstExe';
           row.external = num(d, r.base, R, 'ExternalSize');
           row.bits = enumName(d, r.base, R, 'Bitness');
-          if (out.files.length < lim('MAX_ENTRIES', 10000) && !keep.full) out.files.push(row);
-          else out.filesCut = true;
         }
         if (K.rec === 'RegistryEntry') {
           row.root = rootName(num(d, r.base, R, 'RootKey'));
@@ -465,34 +586,45 @@ const InnoInstaller = (() => {
         if (K.rec === 'DeleteEntry') row.type = enumName(d, r.base, R, 'DeleteType');
         if (K.rec === 'LanguageEntry') row.id = num(d, r.base, R, 'LanguageID');
         if (K.rec === 'CustomMessageEntry') row.lang = signed(num(d, r.base, R, 'LangIndex'));
-        if (list.rows.length < FACT_ROWS) list.rows.push(row);
-        if (K.section && ctx.line) ctx.line(K, row);
+        ctx.entry(K, row, i);
       }
     }
     // Wizard images, then the DLLs Setup writes and loads (the
     // decompressor's, the decryption's before 6.4.0, 7-Zip's from 6.5.0).
-    const blob = () => { const n = cur.len(); const at = cur.p; cur.p += n; return { at, n }; };
+    const next = () => { const n = cur.len(); const at = cur.p; cur.p += n; return { at, n }; };
     const v = lay.ver;
     const sets = v >= V(6, 7, 0) ? 6 : v >= V(6, 6, 0) ? 4 : v >= V(5, 6, 0) ? 2 : 0;
     let images = 0;
+    const image = (set, k) => {
+      const x = next();
+      images++;
+      blob(x.at, x.n, '[Inno Setup ' + set + ' ' + (k + 1) + ']', 'a ' + set + ' Setup shows', 'image');
+    };
     if (sets) {
       for (let k = 0; k < sets; k++) {
         cur.need(4);
         const n = i32(d, cur.p);
         cur.p += 4;
         if (n > cur.left / 4) throw new Damage('it declares ' + fmt(n) + ' wizard images, more than its bytes left could hold');
-        for (let i = 0; i < n; i++) { blob(); images++; }
+        for (let i = 0; i < n; i++) image(IMAGE_SETS[sets][k], i);
       }
-    } else { blob(); blob(); images = 2; }
+    } else { image('wizard image', 0); image('small wizard image', 0); }
     out.images = images;
     const method = out.compress;
-    if (method === 'cmZip' || method === 'cmBzip') out.dlls.push(Object.assign(blob(), { name: method === 'cmZip' ? '_isetup\\_iszlib.dll' : '_isetup\\_isbzip.dll', what: 'the decompressor DLL Setup writes and loads' }));
-    if (v < V(6, 4, 0) && hasFlag(out.options, 'EncryptionUsed')) out.dlls.push(Object.assign(blob(), { name: '_isetup\\_iscrypt.dll', what: 'the decryption DLL Setup writes and loads' }));
-    if (v >= V(6, 5, 0) && hd.s.SevenZipLibraryName) out.dlls.push(Object.assign(blob(), { name: '_isetup\\_is7z.dll', what: 'the 7-Zip library Setup writes and loads (' + hd.s.SevenZipLibraryName + ')' }));
-    out.dlls = out.dlls.filter(x => x.n > 0);
+    const dll = (name, what) => { const x = next(); if (x.n > 0) out.dlls.push({ at: x.at, n: x.n, name, what }); };
+    out.dlls = [];
+    if (method === 'cmZip' || method === 'cmBzip') dll(method === 'cmZip' ? '_isetup\\_iszlib.dll' : '_isetup\\_isbzip.dll', 'the decompressor DLL Setup writes and loads');
+    if (v < V(6, 4, 0) && hasFlag(out.options, 'EncryptionUsed')) dll('_isetup\\_iscrypt.dll', 'the decryption DLL Setup writes and loads');
+    if (v >= V(6, 5, 0) && hd.s.SevenZipLibraryName) dll('_isetup\\_is7z.dll', 'the 7-Zip library Setup writes and loads (' + cutText(d, hd.s.SevenZipLibraryName, wide, PATH_CHARS) + ')');
     out.left = cur.left;
     return out;
   }
+  // The texts Setup shows: the header's, and each language's own.
+  const TEXTS = [
+    ['LicenseText', '[Inno Setup licence]', 'the licence text Setup shows'],
+    ['InfoBeforeText', '[Inno Setup information before]', 'the text Setup shows before installing'],
+    ['InfoAfterText', '[Inno Setup information after]', 'the text Setup shows after installing'],
+  ];
 
   // The second block: the file locations, each read past by its size;
   // those `needed` names (the locations a listed file reads, at most
@@ -561,30 +693,69 @@ const InnoInstaller = (() => {
   // exported, their name), its variables. Each internal procedure's
   // bytecode is walked once, front to back, for the calls it makes and the
   // string constants it holds; nothing follows a jump.
-  // Types or procedures of a compiled script Loupe lists, and the calls
-  // and strings it keeps for its listing (every procedure together).
+  //
+  // What the walk keeps is its listing (the [Code] section), written line
+  // by line as it goes (each line copied from the script's bytes into one
+  // buffer, flat), and for the facts the first of its distinct strings,
+  // its imports and its exported names, cut at VALUE_CHARS: all of it
+  // counted in characters as it is kept, against one allowance
+  // (INNO_SCRIPT_CHARS; the facts take at most an eighth). Procedures may
+  // share their code, so the bound is on what is written, never on the
+  // code's size. At the allowance, or the load's clock, the walk stops.
+  // Every stop says what was not listed (`stops`, `notListed`: functions,
+  // and the bytes of code, counted once however many functions share
+  // them): a function stopped at a byte no instruction starts with or by
+  // an instruction cut short, the clock, the allowance, and bytes of the
+  // script that lie outside its declarations and its functions' code.
+  // Types or procedures of a compiled script Loupe reads (more is a stop).
   const IFPS_ITEMS = 65536;
-  const IFPS_EVENTS = 262144;
   const BT = { U8: 1, S8: 2, U16: 3, S16: 4, U32: 5, S32: 6, SINGLE: 7, DOUBLE: 8, EXTENDED: 9, STRING: 10, RECORD: 11, ARRAY: 12, POINTER: 13, PCHAR: 14, RESPTR: 15, VARIANT: 16, S64: 17, CHAR: 18, WSTRING: 19, WCHAR: 20, PROCPTR: 21, STATICARRAY: 22, SET: 23, CURRENCY: 24, CLASS: 25, INTERFACE: 26, NOTIFYVARIANT: 27, USTRING: 28, U64: 29 };
+  // Thrown out of the walk at its allowance.
+  const FULL = { full: true };
+  const CODE_HEAD = '; The compiled Pascal script, as Loupe lists it: its imported functions, then each function with the calls it makes and the strings it holds, in the order its bytecode holds them. Nothing here follows a jump or says what runs.';
   function ifps(code, opts) {
     const b = code;
     const o = opts || {};
-    const res = { ok: false, error: null, build: null, types: 0, procs: [], imports: [], strings: [], nStrings: 0, vars: 0, timed: false };
+    const chars = o.chars > 0 ? o.chars : lim('INNO_SCRIPT_CHARS', 8 * 1024 * 1024);
+    const lines = new Lines(chars);
+    const factCap = Math.floor(chars / 8);
+    let factChars = 0, factsFull = false;
+    const res = {
+      ok: false, error: null, build: null, types: 0, procs: [], imports: [], exported: [], strings: [], nStrings: 0, vars: 0,
+      functions: 0, nImports: 0, timed: false, full: false, stops: [], damaged: false, notListed: { functions: 0, bytes: 0 }, lines,
+      text: () => lines.text(),
+    };
+    const B = new Buf();
     let p = 0;
     const need = (n) => { if (!(n >= 0) || p + n > b.length) throw SHORT; };
     const rd32 = () => { need(4); const v = u32(b, p); p += 4; return v; };
     const rd8 = () => { need(1); return b[p++]; };
-    const ascii = (s, n) => text(b, s, n, false, VALUE_CHARS);
+    lines.add('', true);
+    lines.add('[Code]', true);
+    lines.add(CODE_HEAD, true);
+    const notListed = [];
+    const stop = (why, damage) => { if (res.stops.length < 8) res.stops.push(why); if (damage) res.damaged = true; };
+    const finish = () => {
+      // The bytes of code not listed, counted once, and the bytes no
+      // declaration or function covers.
+      const cover = [[0, Math.min(b.length, res.declEnd || 0)]];
+      for (const pr of res.procs) if (!pr.ext) cover.push([pr.at, pr.at + pr.len]);
+      const gaps = complement(cover, b.length);
+      const lost = gaps.reduce((n, g) => n + g[1] - g[0], 0);
+      if (res.ok && lost > 0) stop(fmt(lost) + ' bytes of it lie outside its declarations and its functions\' code', true);
+      res.notListed.bytes = union(notListed.concat(gaps));
+      return res;
+    };
     try {
-      if (rd32() !== 0x53504649) { res.error = 'its compiled script does not start with "IFPS"'; return res; }
+      if (rd32() !== 0x53504649) { res.error = 'its compiled script does not start with "IFPS"'; return notRead(); }
       const build = rd32();
       res.build = build;
-      if (build < 12 || build > 23) { res.error = 'its compiled script is of Pascal Script build ' + build + ', which Loupe does not read'; return res; }
+      if (build < 12 || build > 23) { res.error = 'its compiled script is of Pascal Script build ' + build + ', which Loupe does not read'; return notRead(); }
       const nTypes = rd32(), nProcs = rd32(), nVars = rd32(), main = rd32(); rd32();
       // Each type, procedure and variable takes at least one byte.
-      if (nTypes > b.length || nProcs > b.length || nVars > b.length) { res.error = 'its compiled script declares more types, procedures or variables than its ' + fmt(b.length) + ' bytes could hold'; return res; }
+      if (nTypes > b.length || nProcs > b.length || nVars > b.length) { res.error = 'its compiled script declares more types, procedures or variables than its ' + fmt(b.length) + ' bytes could hold'; return notRead(); }
       // What is kept of each type and procedure is bounded by count.
-      if (nTypes > IFPS_ITEMS || nProcs > IFPS_ITEMS) { res.error = 'its compiled script declares ' + fmt(Math.max(nTypes, nProcs)) + ' types or procedures, more than the ' + fmt(IFPS_ITEMS) + ' Loupe lists'; return res; }
+      if (nTypes > IFPS_ITEMS || nProcs > IFPS_ITEMS) { res.error = 'its compiled script declares ' + fmt(Math.max(nTypes, nProcs)) + ' types or procedures, more than the ' + fmt(IFPS_ITEMS) + ' Loupe reads'; return notRead(); }
       const base = [];
       const attrs = () => {
         const n = rd32();
@@ -622,21 +793,39 @@ const InnoInstaller = (() => {
         if (build >= 21) attrs();
       }
       res.types = nTypes;
-      const procs = [];
+      // Procedures: where their names and code lie, nothing made of them.
+      const procs = res.procs;
       for (let i = 0; i < nProcs; i++) {
         const flags = rd8();
         if (flags & 1) {
           const n = rd8(); need(n);
-          const name = ascii(p, n); p += n;
-          let decl = null;
-          if ((flags & 3) === 3) { const m = rd32(); need(m); decl = { at: p, n: m }; p += m; }
-          procs.push({ ext: true, name, decl });
+          const pr = { ext: true, name: [p, n] };
+          p += n;
+          if ((flags & 3) === 3) {
+            const m = rd32(); need(m);
+            // "dll:" + DLL + #0 + function + #0 + calling convention, …
+            if (m > 4 && b[p] === 0x64 && b[p + 1] === 0x6C && b[p + 2] === 0x6C && b[p + 3] === 0x3A) {
+              const e = p + m;
+              let z1 = p + 4; while (z1 < e && b[z1] !== 0) z1++;
+              let z2 = z1 + 1; while (z2 < e && b[z2] !== 0) z2++;
+              pr.dll = [p + 4, z1 - p - 4];
+              pr.fn = z1 < e ? [z1 + 1, Math.min(z2, e) - z1 - 1] : [z1, 0];
+              const cc = z2 + 1 < e ? b[z2 + 1] : null;
+              pr.cc = ['register', 'pascal', 'cdecl', 'stdcall', 'safecall'][cc] || null;
+              pr.delay = !!(z2 + 2 < e && b[z2 + 2]);
+            } else if (!n) {
+              let z = p; const e = p + Math.min(m, 256); while (z < e && b[z] !== 0) z++;
+              if (z > p) pr.name = [p, z - p];
+            }
+            p += m;
+          }
+          procs.push(pr);
         } else {
           const at = rd32(), len = rd32();
           if (!(at < b.length) || !(len > 0) || at + len > b.length) throw new Damage('a procedure\'s code lies outside the script');
           const pr = { ext: false, at, len, name: null };
           if (flags & 2) {
-            const n = rd32(); need(n); pr.name = ascii(p, n); p += n;
+            const n = rd32(); need(n); pr.name = [p, n]; p += n;
             const m = rd32(); need(m); p += m;
           }
           procs.push(pr);
@@ -650,64 +839,89 @@ const InnoInstaller = (() => {
       }
       res.vars = nVars;
       res.main = main;
-      // What each procedure is called in the listing.
+      res.declEnd = p;
+      res.ok = true;
+      res.base = base;
+    } catch (e) {
+      if (e === SHORT) res.error = 'its compiled script ends inside a declaration';
+      else if (e instanceof Damage) res.error = 'its compiled script does not read: ' + e.message;
+      else throw e;
+      return notRead();
+    }
+    function notRead() {
+      res.ok = false;
+      lines.add('; not read: ' + res.error, true);
+      res.procs = [];
+      res.notListed = { functions: 0, bytes: b.length };
+      stop(res.error, true);
+      return res;
+    }
+    const procs = res.procs, base = res.base;
+    delete res.base;
+    const main = res.main;
+    // A procedure's name as the listing writes it, from the script's bytes.
+    const label = (pr, i) => {
+      if (pr.ext && pr.dll) { B.c(0x22); B.raw(b, pr.fn[0], pr.fn[1], false); B.c(0x40); B.raw(b, pr.dll[0], pr.dll[1], false); return B.c(0x22); }
+      if (pr.name && pr.name[1]) return B.val(b, pr.name[0], pr.name[1], false);
+      return B.vstr(pr.ext ? 'external ' + i : i === main ? 'main' : 'proc_' + i);
+    };
+    // The same for the facts and the rows: cut, with its length.
+    const labelText = (pr, i, max) => {
+      if (pr.ext && pr.dll) return cutText(b, pr.fn, false, max) + '@' + cutText(b, pr.dll, false, max);
+      if (pr.name && pr.name[1]) return cutText(b, pr.name, false, max);
+      return pr.ext ? 'external ' + i : i === main ? 'main' : 'proc_' + i;
+    };
+    const fact = (list, v) => {
+      if (factsFull || list.length >= FACT_ROWS) return;
+      const n = Array.isArray(v) ? v.reduce((k, x) => k + String(x).length, 0) : v.length;
+      if (factChars + n > factCap) { factsFull = true; return; }
+      factChars += n;
+      list.push(v);
+    };
+    for (let i = 0; i < procs.length; i++) {
+      const pr = procs[i];
+      if (pr.ext) {
+        res.nImports++;
+        fact(res.imports, [labelText(pr, i, VALUE_CHARS), pr.dll ? cutText(b, pr.dll, false, VALUE_CHARS) : '', pr.dll ? cutText(b, pr.fn, false, VALUE_CHARS) : labelText(pr, i, VALUE_CHARS)]);
+      } else {
+        res.functions++;
+        if (pr.name) fact(res.exported, cutText(b, pr.name, false, VALUE_CHARS));
+      }
+    }
+    const line = () => { const s = B.done(); if (s === null || !lines.add(s)) throw FULL; };
+    const seen = new Set();
+    const maxStr = o.maxStrings || 4096;
+    let insns = 0, cur = -1, q2 = 0, insn = 0, end = 0;
+    try {
       for (let i = 0; i < procs.length; i++) {
         const pr = procs[i];
-        if (pr.ext) {
-          let label = pr.name || '';
-          if (pr.decl) {
-            const d = b.subarray(pr.decl.at, pr.decl.at + pr.decl.n);
-            // "dll:" + DLL + #0 + function + #0 + calling convention, …
-            if (d.length > 4 && d[0] === 0x64 && d[1] === 0x6C && d[2] === 0x6C && d[3] === 0x3A) {
-              const z1 = d.indexOf(0, 4), z2 = z1 >= 0 ? d.indexOf(0, z1 + 1) : -1;
-              const dll = text(d, 4, (z1 < 0 ? d.length : z1) - 4, false, VALUE_CHARS);
-              const fn = z1 >= 0 ? text(d, z1 + 1, (z2 < 0 ? d.length : z2) - z1 - 1, false, VALUE_CHARS) : '';
-              label = fn + '@' + dll;
-              pr.dll = dll; pr.fn = fn;
-              const cc = z2 >= 0 && z2 + 1 < d.length ? d[z2 + 1] : null;
-              const delay = z2 >= 0 && z2 + 2 < d.length ? d[z2 + 2] : null;
-              pr.cc = ['register', 'pascal', 'cdecl', 'stdcall', 'safecall'][cc] || null;
-              pr.delay = !!delay;
-            } else if (!label) {
-              label = text(d, 0, Math.min(d.length, 256), false, 256).split('\u0000')[0] || 'external ' + i;
-            }
-          }
-          pr.label = label || 'external ' + i;
-        } else pr.label = pr.name || (i === main ? 'main' : 'proc_' + i);
+        if (!pr.ext) continue;
+        B.start(lines.left()).s('external ');
+        label(pr, i);
+        if (pr.cc) B.s(' ' + pr.cc);
+        if (pr.delay) B.s(' delayload');
+        B.s(';');
+        line();
       }
-      res.procs = procs;
-      // The walk of each procedure's bytecode.
-      const seen = new Map();
-      const strings = res.strings;
-      for (const pr of procs) if (pr.ext) res.imports.push(pr);
-      let strChars = 0, insns = 0;
-      const maxStr = o.maxStrings || 4096;
-      const strCap = o.stringChars || 1024 * 1024;
-      // A string kept once (its first instance stands for every repeat).
-      const keepStr = (s) => {
-        res.nStrings++;
-        if (seen.has(s)) return strings[seen.get(s)];
-        if (strings.length >= maxStr || strChars + s.length > strCap) { res.stringsCut = true; return null; }
-        seen.set(s, strings.length);
-        strings.push(s);
-        strChars += s.length;
-        return s;
-      };
-      // Events (a call, a string) kept for the listing, every procedure
-      // together.
-      let events = 0;
-      const keepEvent = (ev, e) => {
-        if (events >= IFPS_EVENTS) { res.eventsCut = true; return; }
-        events++;
-        ev.push(e);
-      };
       for (let i = 0; i < procs.length; i++) {
         const pr = procs[i];
         if (pr.ext) continue;
-        const ev = [];
-        pr.events = ev;
-        let q2 = pr.at;
-        const end = pr.at + pr.len;
+        cur = i; q2 = pr.at; insn = q2; end = pr.at + pr.len;
+        if (!lines.add('')) throw FULL;
+        B.start(lines.left()).s('function ');
+        label(pr, i);
+        B.s((pr.name ? ' (exported)' : '') + '; // ' + fmt(pr.len) + ' bytes of code at byte ' + fmt(pr.at) + ' of the script');
+        line();
+        // A string constant: its line, whole; for the facts, once, cut.
+        const str = (at, n, wide) => {
+          res.nStrings++;
+          B.start(lines.left()).s('  ').val(b, at, n, wide);
+          line();
+          if (!factsFull && res.strings.length < maxStr) {
+            const v = cutText(b, [at, n], wide, VALUE_CHARS);
+            if (!seen.has(v)) { seen.add(v); fact(res.strings, v); }
+          }
+        };
         const operand = () => {
           if (q2 + 5 > end) throw SHORT;
           const vt = b[q2], prm = u32(b, q2 + 1);
@@ -716,11 +930,12 @@ const InnoInstaller = (() => {
           if (vt === 2 || vt === 3) { if (q2 + 4 > end) throw SHORT; q2 += 4; return; }
           if (vt !== 1) throw new Damage('an operand of an unknown kind (' + vt + ')');
           if (prm >= base.length) throw new Damage('a constant of an unknown type');
-          q2 = constant(prm, base, q2, b, (s) => { const k = keepStr(s); keepEvent(ev, ['str', k === null ? s : k]); }, end, o.wide64);
+          q2 = constant(prm, base, q2, b, str, end, o.wide64);
         };
         try {
           while (q2 < end) {
-            if ((++insns & 255) === 0 && o.deadline && Date.now() > o.deadline) { res.timed = true; throw LATE; }
+            if ((++insns & 255) === 0 && o.deadline && Date.now() > o.deadline) throw LATE;
+            insn = q2;
             const op = b[q2++];
             switch (op) {
               case 0: case 14: case 22: operand(); operand(); break;
@@ -730,8 +945,9 @@ const InnoInstaller = (() => {
               case 5: {
                 if (q2 + 4 > end) throw SHORT;
                 const k = u32(b, q2); q2 += 4;
-                const target = k < procs.length ? procs[k].label : 'procedure ' + k;
-                keepEvent(ev, ['call', target, k < procs.length && procs[k].ext]);
+                B.start(lines.left()).s('  call ');
+                if (k < procs.length) { if (procs[k].ext) B.s('external '); label(procs[k], k); } else B.vstr('procedure ' + k);
+                line();
                 break;
               }
               case 6: case 11: case 18: case 25: case 26: if (q2 + 4 > end) throw SHORT; q2 += 4; break;
@@ -745,21 +961,51 @@ const InnoInstaller = (() => {
             }
           }
         } catch (e) {
-          if (e === LATE) throw e;
+          if (e === LATE || e === FULL) throw e;
           if (e !== SHORT && !(e instanceof Damage)) throw e;
-          pr.stopped = e === SHORT ? 'its code ends inside an instruction' : e.message;
+          pr.stopped = e === SHORT ? 'its code ends inside an instruction at byte ' + fmt(insn) : e.message;
+          notListed.push([insn, end]);
+          res.notListed.functions++;
+          stop('function ' + labelText(pr, i, 64) + ': ' + pr.stopped, true);
+          B.start(lines.left()).s('  ; its listing stops here: ' + pr.stopped + '; ' + fmt(end - insn) + ' bytes of its code are not listed');
+          line();
         }
       }
-      res.ok = true;
     } catch (e) {
-      if (e === LATE) { res.timed = true; res.ok = res.procs.length > 0; return res; }
-      if (e === SHORT) res.error = 'its compiled script ends inside a declaration';
-      else if (e instanceof Damage) res.error = 'its compiled script does not read: ' + e.message;
-      else throw e;
+      if (e !== LATE && e !== FULL) throw e;
+      if (e === LATE) res.timed = true; else res.full = true;
+      // The function it was in, from the instruction it was at, and every
+      // later one.
+      let fns = 0;
+      if (cur >= 0 && !procs[cur].stopped) { notListed.push([insn, end]); fns++; }
+      for (let k = cur + 1; k < procs.length; k++) if (!procs[k].ext) { notListed.push([procs[k].at, procs[k].at + procs[k].len]); fns++; }
+      res.notListed.functions += fns;
+      const why = e === LATE ? 'the script walks of this load had their ' + fmt(lim('INNO_SCRIPT_MS', 2000)) + ' ms'
+        : 'its listing reached the ' + fmt(chars) + ' characters Loupe keeps of a script';
+      stop(why, false);
+      lines.add('; the listing of the script stops here: ' + why + '; ' + fmt(res.notListed.functions) + ' of its ' + fmt(res.functions) + ' functions are not listed whole', true);
     }
-    return res;
+    res.stringsCut = factsFull || res.nStrings > res.strings.length;
+    return finish();
   }
-  // A constant of type `t` at `p`: its end. Strings are handed to `str`.
+  // [s, e) ranges: what of [0, n) none covers.
+  function complement(ranges, n) {
+    const r = ranges.filter(x => x[1] > x[0]).sort((x, y) => x[0] - y[0]);
+    const out = [];
+    let at = 0;
+    for (const [s, e] of r) { if (s > at) out.push([at, Math.min(s, n)]); if (e > at) at = e; }
+    if (at < n) out.push([at, n]);
+    return out.filter(x => x[1] > x[0]);
+  }
+  // The bytes [s, e) ranges cover, each counted once.
+  function union(ranges) {
+    const r = ranges.filter(x => x[1] > x[0]).sort((x, y) => x[0] - y[0]);
+    let n = 0, at = -1;
+    for (const [s, e] of r) { const a = Math.max(s, at); if (e > a) { n += e - a; at = e; } }
+    return n;
+  }
+  // A constant of type `t` at `p`: its end. Strings are handed to `str`
+  // as where they lie ([offset, bytes], UTF-16 or not).
   function constant(t, base, p, b, str, end, wide64) {
     const e = end === undefined ? b.length : end;
     const need = (n) => { if (p + n > e) throw SHORT; };
@@ -773,13 +1019,13 @@ const InnoInstaller = (() => {
       case BT.EXTENDED: need(wide64 ? 8 : 10); return p + (wide64 ? 8 : 10);
       case BT.STRING: case BT.PCHAR: {
         need(4); const n = u32(b, p); p += 4; need(n);
-        if (str) str(text(b, p, n, false, VALUE_CHARS));
+        if (str) str(p, n, false);
         return p + n;
       }
       case BT.WSTRING: case BT.USTRING: {
         need(4); const n = u32(b, p); p += 4;
         if (n > (e - p) / 2) throw SHORT;
-        if (str) str(text(b, p, 2 * n, true, VALUE_CHARS));
+        if (str) str(p, 2 * n, true);
         return p + 2 * n;
       }
       default: throw new Damage('a constant of a type that holds no constant (' + info.t + ')');
@@ -911,7 +1157,7 @@ const InnoInstaller = (() => {
       const ctl = this._ctl();
       let out;
       if (item.kind === 'program') out = await this._program(path, limit, ctl);
-      else if (item.kind === 'dll') out = this.m.dlls[item.index].bytes.slice();
+      else if (item.kind === 'blob') { const x = this.m.blobs[item.index]; out = this.m.data.slice(x.at, x.at + x.n); }
       else out = await this._file(item, path, limit, ctl);
       this.last = { key: item.key, out };
       return this._hand(out, path);
@@ -938,22 +1184,31 @@ const InnoInstaller = (() => {
       return out;
     }
 
-    // A file of a chunk: the chunk's decoder kept between reads in data
-    // order; the file's bytes, the filter, the checksum; at the chunk's
-    // last file, the chunk's end.
+    // A file of a chunk, read as its own location says (the chunk's start,
+    // compressed or stored, its compressed size: `item.chunk` names that
+    // reading of the chunk): the chunk's decoder kept between reads in data
+    // order; the file's bytes, the filter, the checksum; at the last file
+    // read this way, the chunk's end. An installer keeps one chunk's decoder
+    // at a time: a read of another chunk (or of the same chunk read another
+    // way) lets it go, and a later read of it starts it again (charged
+    // again to the decode budget, as all decoding is). Other installers'
+    // decoders are let go too, but for those of the containers this read is
+    // inside (the NSIS reader's rule).
     async _file(item, path, limit, ctl) {
       const loc = this.m.locs.get(item.loc);
       const ch = this.m.chunks.get(item.chunk);
       if (loc.size > limit) throw InnerFiles.stop('size', fmt(loc.size) + ' bytes, over the ' + Codecs.fmtSize(limit) + ' read here');
       const dead = this.dead.get(item.chunk);
       if (dead && loc.sub + loc.size > dead.pos) throw this.fail(dead.why, 'its chunk\'s stream stopped at byte ' + fmt(dead.pos) + ' of its output, before this file\'s end (' + dead.message + ')', path, dead.memberWhy);
+      for (const k of Array.from(this.runs.keys())) if (k !== item.chunk) this.drop(k);
       let r = this.runs.get(item.chunk);
       if (!r || r.pos > loc.sub) {
         if (r) { this.drop(item.chunk); this.restarts++; }
         const keep = InnerFiles.owners(Math.max(0, lim('INNER_MAX_DEPTH', 3) - 1));
         for (const o of live.slice()) if (o !== this && !keep.includes(o)) o.dropAll();
         const sig = { aborted: false };
-        const s = openChunk(ch.method, this.bytes.subarray(ch.at + 4, ch.at + 4 + ch.csize), Object.assign(this.opts(0, 0), { signal: sig }));
+        // Its window need not be larger than what its files reach.
+        const s = openChunk(ch.method, this.bytes.subarray(ch.at + 4, ch.at + 4 + ch.csize), Object.assign(this.opts(0, ch.last), { signal: sig }));
         r = { s, pos: 0, timer: null, sig, deadline: 0 };
         Object.defineProperty(sig, 'aborted', { get: () => r.deadline > 0 && Date.now() > r.deadline });
         this.runs.set(item.chunk, r);
@@ -1073,69 +1328,89 @@ const InnoInstaller = (() => {
   }
 
   // ── The listing ────────────────────────────────────────────────────────
+  // One section's lines and what is kept with them (the facts' rows, the
+  // files' names: `charge`), at most `cap` characters, joined every
+  // LINES_FLAT lines. `force`: a line of Loupe's own past the cap (the
+  // section's head, the line that says where it stopped).
   class Lines {
-    constructor(cap) { this.parts = []; this.lines = []; this.chars = 0; this.cap = cap; this.cut = false; }
-    add(s) {
-      if (this.cut) return false;
-      if (this.chars + s.length + 1 > this.cap) { this.cut = true; return false; }
+    constructor(cap) { this.parts = []; this.lines = []; this.used = 0; this.cap = cap; this.n = 0; }
+    left() { return Math.max(0, this.cap - this.used); }
+    add(s, force) {
+      if (!force && this.used + s.length + 1 > this.cap) return false;
       this.lines.push(s);
-      this.chars += s.length + 1;
+      this.used += s.length + 1;
+      this.n++;
       if (this.lines.length >= LINES_FLAT) { this.parts.push(this.lines.join('\n') + '\n'); this.lines = []; }
       return true;
     }
+    charge(n) { this.used += n; }
     text() { return this.parts.join('') + (this.lines.length ? this.lines.join('\n') + '\n' : ''); }
   }
 
-  // One entry's line, its parameters as the script writes them.
-  function entryLine(K, row) {
+  // The strings of a kind in the order its line writes them: those the
+  // facts name first, then the others it holds; its conditions last.
+  const orders = new Map();
+  function orderOf(K, R) {
+    const k = K.key + ':' + R.strings.join(',');
+    let o = orders.get(k);
+    if (!o) {
+      const first = K.strings.filter(n => !COND.includes(n) && R.strings.includes(n));
+      o = first.concat(R.strings.filter(n => !COND.includes(n) && !first.includes(n)));
+      orders.set(k, o);
+    }
+    return o;
+  }
+  // One entry's line, its parameters as the script writes them, every
+  // string it holds whole, written into `B` from the setup data's bytes.
+  function entryLine(B, K, row, d, wide) {
     const s = row.s;
-    const parts = [];
-    const put = (k, v) => { if (v !== undefined && v !== null && v !== '') parts.push(k + ': ' + q(String(v))); };
-    for (const name of K.strings) {
-      if (COND.includes(name)) continue;
-      put(own(PARAM, name) ? PARAM[name] : name, s[name]);
-    }
-    if (K.rec === 'RegistryEntry') { parts.unshift('Root: ' + row.root); if (row.type) parts.push('ValueType: ' + row.type.replace(/^rt/, '').toLowerCase()); }
-    if (K.rec === 'DeleteEntry' && row.type) parts.push('Type: ' + row.type.replace(/^df/, '').toLowerCase());
+    let first = true;
+    const sep = () => { if (!first) B.s('; '); first = false; };
+    const put = (name) => { const r = s[name]; if (!r) return; sep(); B.s(paramName(K, name) + ': '); B.val(d, r[0], r[1], wide); };
+    const word = (k, v) => { sep(); B.s(k + ': ' + v); };
+    if (K.rec === 'RegistryEntry') word('Root', row.root);
+    for (const name of orderOf(K, row.R)) put(name);
+    if (K.rec === 'RegistryEntry' && row.type) word('ValueType', row.type.replace(/^rt/, '').toLowerCase());
+    if (K.rec === 'DeleteEntry' && row.type) word('Type', row.type.replace(/^df/, '').toLowerCase());
     if (K.rec === 'RunEntry') {
-      if (row.show !== null && row.show !== 1 && own(SW, row.show)) parts.push('ShowCmd: ' + SW[row.show]);
-      if (row.wait && row.wait !== 'rwWaitUntilTerminated') parts.push('Wait: ' + row.wait.replace(/^rw/, '').toLowerCase());
+      if (row.show !== null && row.show !== 1 && own(SW, row.show)) word('ShowCmd', SW[row.show]);
+      if (row.wait && row.wait !== 'rwWaitUntilTerminated') word('Wait', row.wait.replace(/^rw/, '').toLowerCase());
     }
-    if (K.rec === 'LanguageEntry' && row.id !== null) parts.push('LanguageID: 0x' + row.id.toString(16));
-    if (K.rec === 'CustomMessageEntry' && row.lang >= 0) parts.push('Language: ' + row.lang);
+    if (K.rec === 'LanguageEntry' && row.id !== null) word('LanguageID', '0x' + row.id.toString(16));
+    if (K.rec === 'CustomMessageEntry' && row.lang >= 0) word('Language', String(row.lang));
     if (K.rec === 'FileEntry') {
-      if (row.uninst) parts.push('Type: the uninstaller');
-      else if (row.loc < 0) parts.push('Data: none in the installer');
-      else parts.push('Data: location ' + row.loc);
+      if (row.uninst) word('Type', 'the uninstaller');
+      else if (row.loc < 0) word('Data', 'none in the installer');
+      else word('Data', 'location ' + row.loc);
     }
-    if (row.bits && row.bits !== 'ebInstallDefault') parts.push('Bitness: ' + row.bits.replace(/^eb/, '').toLowerCase());
+    const ik = row.a.ISSigAllowedKeys;
+    if (ik && ik.n) { sep(); B.s('ISSigAllowedKeys: '); B.val(d, ik.at, ik.n, false); }
+    const pm = row.a.Permissions;
+    if (pm && pm.n) {
+      sep(); B.s('Permissions: ');
+      for (let i = pm.at; i < pm.at + pm.n && !B.over; i++) B.s((d[i] < 16 ? '0' : '') + d[i].toString(16));
+    }
+    if (row.bits && row.bits !== 'ebInstallDefault') word('Bitness', row.bits.replace(/^eb/, '').toLowerCase());
     const fl = (row.flags || []).map(flag);
-    if (fl.length) parts.push('Flags: ' + fl.join(' '));
-    for (const c of COND) put(c, s[c]);
-    return parts.join('; ');
+    if (fl.length) word('Flags', fl.join(' '));
+    for (const c of COND) put(c);
+    if (first) B.s('; an entry with no values');
   }
-
-  function codeLines(lines, res, info) {
-    lines.add('');
-    lines.add('[Code]');
-    lines.add('; The compiled Pascal script (RemObjects Pascal Script build ' + res.build + '), as Loupe lists it: its imported functions, then each function with the calls it makes and the strings it holds, in the order its bytecode holds them. Nothing here follows a jump or says what runs.');
-    if (!res.ok) { lines.add('; not read: ' + res.error); return; }
-    for (const pr of res.imports) {
-      lines.add('external ' + q(pr.label) + (pr.cc ? ' ' + pr.cc : '') + (pr.delay ? ' delayload' : '') + ';');
-    }
-    for (let i = 0; i < res.procs.length; i++) {
-      const pr = res.procs[i];
-      if (pr.ext) continue;
-      if (!lines.add('')) return;
-      lines.add('function ' + q(pr.label) + (pr.name ? ' (exported)' : '') + '; // ' + fmt(pr.len) + ' bytes of code at byte ' + fmt(pr.at) + ' of the script');
-      for (const [k, v, ext] of pr.events || []) {
-        if (!lines.add(k === 'call' ? '  call ' + (ext ? 'external ' : '') + q(v) : '  ' + q(v))) return;
-      }
-      if (pr.stopped) lines.add('  ; its listing stops here: ' + pr.stopped);
-    }
-    if (res.eventsCut) lines.add('; the calls and strings of later functions are not listed: past the ' + fmt(IFPS_EVENTS) + ' Loupe keeps of a script');
-    if (res.timed) lines.add('; the listing of the script stops here: the script walks of this load had their ' + fmt(lim('INNO_SCRIPT_MS', 2000)) + ' ms');
+  // A kept row for the facts: the strings the kind lists, cut where the
+  // facts and the card show them, and its words.
+  function factRow(K, r, d, wide) {
+    const o = {};
+    for (const k of K.strings) if (r.s[k]) o[k] = cutText(d, r.s[k], wide, k === 'DestName' || k === 'SourceFilename' ? PATH_CHARS : VALUE_CHARS);
+    if (r.flags && r.flags.length) o.Flags = r.flags.map(flag).join(' ');
+    if (K.rec === 'RegistryEntry') { o.Root = r.root; if (r.type) o.ValueType = r.type.replace(/^rt/, '').toLowerCase(); }
+    if (K.rec === 'RunEntry') { if (r.show !== null && own(SW, r.show)) o.ShowCmd = SW[r.show]; if (r.wait) o.Wait = r.wait.replace(/^rw/, '').toLowerCase(); }
+    if (K.rec === 'DeleteEntry' && r.type) o.Type = r.type.replace(/^df/, '').toLowerCase();
+    if (K.rec === 'FileEntry') o.Data = r.uninst ? 'the uninstaller' : r.loc >= 0 ? 'location ' + r.loc : 'none in the installer';
+    if (K.rec === 'LanguageEntry' && r.id !== null) o.LanguageID = '0x' + r.id.toString(16);
+    if (r.bits && r.bits !== 'ebInstallDefault') o.Bitness = r.bits.replace(/^eb/, '').toLowerCase();
+    return o;
   }
+  const rowChars = (o) => { let n = 0; for (const k in o) n += k.length + String(o[k]).length; return n; };
 
   // ── The reader ─────────────────────────────────────────────────────────
   // What the facts and the listing's head say once, for every installer.
@@ -1149,7 +1424,7 @@ const InnoInstaller = (() => {
     const info = out.info = {
       offset: t.off0, size: 0, id: null, version: null, unicode: null, layout: null, releases: null, guess: null,
       table: t.ver || null, filesAt: t.off1 || 0, encryption: null, compression: null, counts: {}, header: {}, entries: {},
-      files: 0, listed: 0, external: 0, stops: [], notRead: [], states: STATES, program: null, dlls: [],
+      files: 0, listed: 0, inside: 0, external: 0, stops: [], notRead: [], states: STATES, program: null, dlls: [], data: [],
     };
     const claim = (s, e, label) => { const a = Math.max(0, s), b = Math.min(bytes.length, e); if (b > a) out.claims.push({ start: a, end: b, label }); };
     // The id Setup checks.
@@ -1204,9 +1479,8 @@ const InnoInstaller = (() => {
     // the first that reads to the end of both blocks (a guess).
     let chosen = null, setup = null, locs = null, how = null;
     const tryLayout = (lay) => {
-      const keep = new Keep();
       try {
-        const st = walkSetup(b1.data, lay, { keep, deadline: dl, line: null });
+        const st = walkSetup(b1.data, lay, { deadline: dl });
         let lc = null;
         if (!b2.error) lc = walkLocations(b2.data, lay, st.nums.NumFileLocationEntries || 0, null);
         return { st, lc, exact: st.left === 0 && (!lc || lc.left === 0) };
@@ -1239,27 +1513,74 @@ const InnoInstaller = (() => {
     info.releases = chosen.releases;
     info.layoutBy = how || (cands.length > 1 ? 'a guess' : 'its setup data id');
     info.unicode = chosen.unicode;
-    // The walk that keeps, with the listing.
-    const MS = lim('INNO_SCRIPT_MS', 2000);
-    const lines = new Lines(lim('INNO_SCRIPT_CHARS', 8 * 1024 * 1024));
-    lines.add('; Inno Setup ' + (info.version || '?') + ' setup data (' + JSON.stringify(id).slice(1, -1) + '), as Loupe lists it: ' + STATES + '.');
-    lines.add('; Values are quoted as Inno Setup writes them; a character that would end a line is shown by its code (⟨U+000A⟩).');
-    let section = null;
-    const keep = new Keep();
-    const line = (K, row) => {
-      if (lines.cut) return;
-      if (section !== K.section) { lines.add(''); lines.add('[' + K.section + ']'); section = K.section; }
-      lines.add(entryLine(K, row));
+    // The walk that keeps: the listing, each section within its own
+    // allowance (its lines, its facts' rows, its files' names), its values
+    // whole; an entry that does not fit what its kind has left is not kept,
+    // counted and said (the listing's line, the facts' row, one row).
+    const unit = lim('INNO_ENTRY_CHARS', 1024 * 1024);
+    const wide = chosen.unicode;
+    const d1 = b1.data;
+    const S = {};
+    const sec = (key) => {
+      if (!S[key]) {
+        const l = new Lines(Math.floor(unit * SHARE[key]));
+        l.add('', true);
+        l.add('[' + SECTION[key] + ']', true);
+        S[key] = { lines: l, n: 0, kept: 0, lost: 0, lostAt: [], rows: [] };
+      }
+      return S[key];
     };
-    // The header's strings as [Setup] directives, then each entry.
-    const head = (strs) => {
-      lines.add('');
-      lines.add('[Setup]');
-      for (const [k, v] of Object.entries(strs)) if (v) lines.add(k + '=' + q(v));
-      section = 'Setup';
+    const B = new Buf();
+    const fileRows = [];
+    const maxEntries = lim('MAX_ENTRIES', 10000);
+    let filesCut = false, noData = 0;
+    const head = (hd, H) => {
+      const x = sec('setup');
+      for (const name of H.strings) {
+        const r = hd.s[name];
+        if (!r) continue;
+        x.n++;
+        const v = cutText(d1, r, wide, VALUE_CHARS);
+        const s = B.start(x.lines.left()).s(name + '=').val(d1, r[0], r[1], wide).done();
+        if (s === null || s.length + 1 + v.length > x.lines.left()) { x.lost++; if (x.lostAt.length < 3) x.lostAt.push(name); continue; }
+        x.lines.add(s);
+        x.lines.charge(v.length);
+        info.header[name] = v;
+        x.kept++;
+      }
+    };
+    const entry = (K, row, i) => {
+      const x = sec(K.key);
+      x.n++;
+      const isFile = K.rec === 'FileEntry';
+      const stored = isFile && !row.uninst && row.loc >= 0;
+      if (isFile && !stored) noData++;
+      const left = x.lines.left();
+      B.start(left);
+      entryLine(B, K, row, d1, wide);
+      const s = B.done();
+      let cost = s === null ? Infinity : s.length + 1;
+      const fr = cost <= left && x.rows.length < FACT_ROWS ? factRow(K, row, d1, wide) : null;
+      if (fr) cost += rowChars(fr);
+      let name = null;
+      if (stored && cost <= left) {
+        if (fileRows.length < maxEntries) { name = cutText(d1, row.s.DestName || row.s.SourceFilename, wide, PATH_CHARS) || 'file'; cost += name.length; }
+        else filesCut = true;
+      }
+      if (cost > left) {
+        x.lost++;
+        if (x.lostAt.length < 3) x.lostAt.push(i + 1);
+        if (x.rows.length < FACT_ROWS) x.rows.push({ _notKept: true });
+        return;
+      }
+      x.lines.add(s);
+      x.lines.charge(cost - s.length - 1);
+      if (fr) x.rows.push(fr);
+      if (name !== null) fileRows.push({ name, loc: row.loc });
+      x.kept++;
     };
     try {
-      setup = walkSetup(b1.data, chosen, { keep, deadline: dl, head, line });
+      setup = walkSetup(d1, chosen, { deadline: dl, head, entry });
     } catch (e) {
       if (e === LATE) {
         const why = 'reading it took longer than the ' + fmt(lim('INNO_SETUP_MS', 5000)) + ' ms Loupe gives it';
@@ -1268,12 +1589,11 @@ const InnoInstaller = (() => {
         return out;
       }
       if (e !== SHORT && !(e instanceof Damage)) throw e;
-      const why = e === SHORT ? 'its entries run past the end of its first block (' + fmt(b1.data.length) + ' bytes decoded)' : e.message;
+      const why = e === SHORT ? 'its entries run past the end of its first block (' + fmt(d1.length) + ' bytes decoded)' : e.message;
       info.stops.push('its setup data: ' + why);
       out.incomplete.push({ what: 'the Inno Setup installer\'s setup data did not read', why: why + (cands.length > 1 ? '' : ': Setup itself stops there ("corrupted")'), severity: 'medium' });
       return out;
     }
-    for (const [k, v] of Object.entries(setup.strings)) if (v) info.header[k] = v;
     info.compression = own(COMPRESS, setup.compress) ? COMPRESS[setup.compress] : setup.compress;
     info.privileges = setup.privileges ? setup.privileges.replace(/^pr/, '').toLowerCase() : null;
     info.options = setup.options.map(flag);
@@ -1281,10 +1601,24 @@ const InnoInstaller = (() => {
     info.encryptionUsed = hasFlag(setup.options, 'EncryptionUsed') || info.encryption === 'files';
     for (const [k, v] of Object.entries(setup.nums)) info.counts[k.replace(/^Num|Entries$/g, '')] = v;
     info.images = setup.images;
+    // What each kind did not keep: a line where its section ends, one row.
+    const lost = [];
+    for (const key of ORDER) {
+      const x = S[key];
+      if (!x || !x.lost) continue;
+      const what = key === 'setup' ? 'values' : 'entries';
+      const first = x.lostAt.map(v => (typeof v === 'number' ? 'entry ' + fmt(v) : v)).join(', ');
+      x.lines.add('; ' + fmt(x.lost) + ' of its ' + fmt(x.n) + ' ' + what + ' are not listed (' + first + (x.lost > x.lostAt.length ? ', …' : '') + '): past the ' + fmt(x.lines.cap) + ' characters Loupe keeps of [' + SECTION[key] + ']', true);
+      lost.push('[' + SECTION[key] + '] ' + fmt(x.lost) + ' of ' + fmt(x.n) + ' ' + what);
+    }
+    if (lost.length) {
+      info.stops.push('not listed: ' + lost.join(', '));
+      out.incomplete.push({ what: 'the Inno Setup installer\'s entries are listed only in part', why: lost.join('; ') + ': past the characters Loupe keeps of each kind (the listing says where)', severity: 'info' });
+    }
     for (const K of KINDS) {
       const l = setup.kinds[K.key];
-      if (!l) continue;
-      info.entries[K.key] = { n: l.n, rows: l.rows.map(r => factRow(K, r)) };
+      if (!l || !S[K.key]) continue;
+      info.entries[K.key] = { n: l.n, rows: S[K.key].rows, lost: S[K.key].lost };
     }
     if (setup.left > 0) {
       out.incomplete.push({ what: 'the Inno Setup installer\'s setup data holds bytes after its last entry', why: fmt(setup.left) + ' bytes past what Setup reads of its first block', severity: 'medium' });
@@ -1297,7 +1631,7 @@ const InnoInstaller = (() => {
       out.incomplete.push({ what: 'the Inno Setup installer\'s file locations were not read', why: b2.error + '; its files are not listed', severity: b2.limit ? 'info' : 'medium' });
     } else {
       try {
-        locs = walkLocations(b2.data, chosen, setup.nums.NumFileLocationEntries || 0, new Set(setup.files.map(x => x.loc)));
+        locs = walkLocations(b2.data, chosen, setup.nums.NumFileLocationEntries || 0, new Set(fileRows.map(x => x.loc)));
         if (locs.left > 0) out.incomplete.push({ what: 'the Inno Setup installer\'s file locations hold bytes after the last one', why: fmt(locs.left) + ' bytes past what Setup reads of its second block', severity: 'medium' });
         if (b2.inputLeft > 0) out.incomplete.push({ what: 'the Inno Setup installer\'s setup data holds bytes after the end of its compressed stream', why: fmt(b2.inputLeft) + ' bytes in its second block that no decoder reads', severity: 'medium' });
         claim(b1.end, b2.readTo, 'the Inno Setup file locations');
@@ -1310,50 +1644,85 @@ const InnoInstaller = (() => {
       }
     }
     info.size = (b2.error ? b1.end : b2.end) - o0;
-    const model = { exe: null, locs: locs ? locs.locs : new Map(), nLocs: locs ? locs.n : 0, chunks: new Map(), dlls: [] };
+    const model = { exe: null, locs: locs ? locs.locs : new Map(), nLocs: locs ? locs.n : 0, chunks: new Map(), data: d1, blobs: [] };
     const pay = new Payload(bytes, model, c);
     out.pay = pay;
+    // What the members are, in order (their paths made unique together,
+    // the program's and the listing's first): the Setup program, the DLLs
+    // Setup loads, the setup data's texts, messages and images, the
+    // compiled script when its listing is not whole, the files.
+    const list = [];
+    const add = (path, size, read, set) => list.push({ path, size, read, set });
 
     // The Setup program the loader unpacks and runs.
     if (t.offExe > 0 && t.sizeExe > 0) {
       model.exe = { offset: t.offExe, size: t.sizeExe, crc: t.crcExe >>> 0, wide: wideBlock };
       const blk = blockSpan(bytes, t.offExe, wideBlock);
-      const e = InnerFiles.entry('[Inno Setup program].exe', t.sizeExe, () => pay.read({ kind: 'program', key: 'program' }, '[Inno Setup program].exe'));
-      e.kind = 'pe';
-      e.owner = pay;
-      e.inno = 'program';
-      out.members.push(e);
+      add('[Inno Setup program].exe', t.sizeExe, (path) => pay.read({ kind: 'program', key: 'program' }, path), (e) => { e.kind = 'pe'; e.inno = 'program'; });
       info.program = { offset: t.offExe, size: t.sizeExe, packed: blk ? blk[1] - blk[0] : null };
       if (blk) claim(blk[0], blk[1], 'the Inno Setup program\'s block');
     }
-    // The DLLs Setup writes from its setup data and loads.
-    for (const dll of setup.dlls) {
-      const k = model.dlls.length;
-      model.dlls.push({ bytes: b1.data.slice(dll.at, dll.at + dll.n) });
-      const path = '{tmp}/' + dll.name.replace(/\\/g, '/');
-      const e = InnerFiles.entry(path, dll.n, () => pay.read({ kind: 'dll', index: k, key: 'dll:' + k }, path));
-      e.owner = pay;
-      e.inno = 'dll';
-      out.members.push(e);
-      info.dlls.push({ path, size: dll.n, what: dll.what });
+    // What the setup data carries that is a file of its own: the DLLs
+    // Setup writes and loads, the texts it shows, each language's
+    // messages, the wizard images. Each is read from the decoded block.
+    const blobFile = (at, n, path, what, inno) => {
+      const k = model.blobs.length;
+      model.blobs.push({ at, n });
+      add(path, n, (p) => pay.read({ kind: 'blob', index: k, key: 'blob:' + k }, p), (e) => { e.inno = inno; });
+      if (info.data.length < FACT_ROWS || inno === 'dll') (inno === 'dll' ? info.dlls : info.data).push({ path, size: n, what });
+    };
+    for (const dll of setup.dlls) blobFile(dll.at, dll.n, '{tmp}/' + dll.name.replace(/\\/g, '/'), dll.what, 'dll');
+    for (const x of setup.blobs) blobFile(x.at, x.n, x.name + '.' + extOf(d1, x.at, x.n, x.kind), x.what, 'data');
+    if (setup.blobsMore) {
+      info.stops.push(fmt(setup.blobsMore) + ' more texts, messages or images of its setup data (' + fmt(setup.blobsMoreBytes) + ' bytes) are not files inside it');
+      out.incomplete.push({ what: 'the Inno Setup installer\'s setup data is listed only in part', why: fmt(setup.blobsMore) + ' more texts, messages or images (' + fmt(setup.blobsMoreBytes) + ' bytes) are past the ' + fmt(BLOB_FILES) + ' Loupe lists as files inside it; they were not analysed', severity: 'info' });
     }
-    // The files: each [Files] entry with data in this file, in the order
-    // its data lies.
-    const maxEntries = lim('MAX_ENTRIES', 10000);
-    const files = setup.files;
+    // The Pascal script: its listing (the [Code] section), and when that
+    // is not whole, its compiled bytes as a file inside too.
+    let code = null;
+    if (setup.code) {
+      const clock = scriptClock(c.decodeBudget);
+      const t0 = Date.now();
+      const MS = lim('INNO_SCRIPT_MS', 2000);
+      const wide64 = setup.codeVersion !== null && (setup.codeVersion & 0x80000000) !== 0;
+      code = ifps(setup.code, { deadline: Date.now() + Math.max(1, MS - clock.inno), wide64, chars: lim('INNO_SCRIPT_CHARS', 8 * 1024 * 1024) });
+      clock.inno += Date.now() - t0;
+      const whole = code.ok && !code.stops.length;
+      info.code = {
+        bytes: setup.code.length, build: code.build, ok: code.ok, error: code.error, functions: code.functions,
+        exported: code.exported, imports: code.imports, nImports: code.nImports,
+        strings: code.strings, nStrings: code.nStrings, stringsCut: !!code.stringsCut, timed: code.timed, full: code.full,
+        bits64: wide64, whole, notListed: whole ? null : code.notListed, stops: code.stops.slice(),
+      };
+      if (!whole) {
+        const path = '[Inno Setup compiled script].bin';
+        blobFile(setup.codeAt, setup.code.length, path, 'the compiled Pascal script, whose listing is not whole', 'data');
+        const nl = code.notListed;
+        const what = code.ok ? 'the Inno Setup installer\'s Pascal script is listed only in part' : 'the Inno Setup installer\'s Pascal script was not listed';
+        const why = (code.ok ? fmt(nl.functions) + ' of its ' + fmt(code.functions) + ' functions are not listed whole and ' : '') + fmt(nl.bytes) + ' of its ' + fmt(setup.code.length) + ' bytes are not listed: '
+          + code.stops.slice(0, 3).join('; ') + (code.stops.length > 3 ? '; and more' : '') + '; its compiled bytes are a file inside it (' + path + ')';
+        info.stops.push('its Pascal script: ' + (code.ok ? fmt(nl.functions) + ' functions and ' : '') + fmt(nl.bytes) + ' bytes of its code are not listed');
+        out.incomplete.push({ what, why, severity: code.damaged ? 'medium' : 'info' });
+      }
+    }
+    // The files: each [Files] entry kept with data in this file, in the
+    // order its data lies, read as its own location says.
     info.files = setup.kinds.files ? setup.kinds.files.n : 0;
-    const partial = !!setup.filesCut || keep.full;
-    if (partial) {
-      info.stops.push(fmt(info.files) + ' [Files] entries; the first ' + fmt(files.length) + ' are listed (' + (keep.full ? 'the characters of names Loupe keeps' : 'the ' + fmt(maxEntries) + ' files an archive lists') + ')');
+    const filesLost = S.files ? S.files.lost : 0;
+    const partial = filesCut || filesLost > 0;
+    if (filesCut) {
+      info.stops.push(fmt(info.files) + ' [Files] entries; the first ' + fmt(fileRows.length) + ' with data in it are listed (the ' + fmt(maxEntries) + ' files an archive lists)');
       out.incomplete.push({ what: 'the Inno Setup installer\'s files are listed only in part', why: info.stops[info.stops.length - 1] + '; the payload stays listed as it is', severity: 'info' });
     }
     const used = [];
-    let noData = 0, outside = 0, encrypted = 0, bad = 0;
+    let outside = 0, encrypted = 0, bad = 0;
     const locList = model.locs;
     const nLocs = model.nLocs;
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i];
-      if (f.uninst || !(f.loc >= 0)) { noData++; continue; }
+    for (let i = 0; i < fileRows.length; i++) {
+      const f = fileRows[i];
+      // With no file locations read, nothing is said of the locations the
+      // entries name: the row above says the files are not listed.
+      if (!locs) continue;
       if (f.loc >= nLocs || !locList.has(f.loc)) { bad++; continue; }
       const l = locList.get(f.loc);
       if (!(t.off1 > 0) || l.first !== 0 || l.last !== 0) { outside++; continue; }
@@ -1366,86 +1735,115 @@ const InnoInstaller = (() => {
       out.incomplete.push({ what: 'files of the Inno Setup installer are not in this file', why: fmt(outside) + ' files lie in its disk slices (setup-*.bin files beside it), which Loupe does not have', severity: 'info' });
     }
     used.sort((a, b) => (a.l.start - b.l.start) || (a.l.sub - b.l.sub) || (a.i - b.i));
-    const names = InnerFiles.uniquePaths(used.map(u => memberPath(u.f.s.DestName || u.f.s.SourceFilename || 'file')));
     const method = info.compression === 'LZMA' ? 'lzma' : info.compression === 'LZMA2' ? 'lzma2' : info.compression === 'zlib' ? 'zlib' : info.compression === 'bzip2' ? 'bzip2' : info.compression === 'stored' ? 'stored' : info.compression;
-    used.forEach((u, k) => {
+    // A chunk as each location reads it: its start, compressed or stored,
+    // its compressed size, encrypted or not. Setup opens a chunk with the
+    // location of the file it seeks; each file here is read with its own.
+    const readings = new Map();   // start → the readings of that chunk
+    const fileList = [];
+    used.forEach((u) => {
       const l = u.l;
       const at = t.off1 + l.start;
-      const ck = String(l.start);
+      const ck = l.start + ':' + (l.compressed ? 'c' : 's') + ':' + l.csize + ':' + (l.encrypted ? 'e' : '');
       let ch = model.chunks.get(ck);
       if (!ch) {
         const okMagic = at + 4 <= bytes.length && bytes[at] === 0x7A && bytes[at + 1] === 0x6C && bytes[at + 2] === 0x62 && bytes[at + 3] === 0x1A;
-        ch = { at, csize: l.csize, method: l.compressed ? method : 'stored', encrypted: l.encrypted, last: 0, ok: okMagic && Number.isFinite(l.csize) && at + 4 + l.csize <= bytes.length };
+        ch = { at, start: l.start, csize: l.csize, method: l.compressed ? method : 'stored', encrypted: l.encrypted, last: 0, ok: okMagic && Number.isFinite(l.csize) && at + 4 + l.csize <= bytes.length, spans: [] };
         model.chunks.set(ck, ch);
+        if (!readings.has(l.start)) readings.set(l.start, 0);
+        readings.set(l.start, readings.get(l.start) + 1);
       }
       if (l.sub + l.size > ch.last) ch.last = l.sub + l.size;
-      const path = names[k];
-      let e;
-      if (ch.encrypted) { encrypted++; e = InnerFiles.skipped ? InnerFiles.skipped(path, l.size, 'encrypted') : InnerFiles.unreadable(path, l.size); }
-      else if (!ch.ok) e = InnerFiles.entry(path, l.size, () => Promise.reject(pay.fail('unreadable', 'its chunk at byte ' + fmt(at) + ' does not start with "zlb\\x1a" or runs past the end of the file', path)));
-      else e = InnerFiles.entry(path, l.size, () => pay.read({ kind: 'file', loc: u.f.loc, chunk: ck, key: 'loc:' + u.f.loc }, path));
-      e.owner = pay;
-      e.inno = 'file';
-      out.members.push(e);
+      ch.spans.push([l.sub, l.sub + l.size]);
+      fileList.push({ u, ck, ch, at });
     });
+    // Locations of one chunk that disagree about it: said once.
+    let disagree = 0;
+    for (const n of readings.values()) if (n > 1) disagree++;
+    if (disagree) out.incomplete.push({ what: 'the Inno Setup installer\'s file locations disagree about the chunks they are in', why: fmt(disagree) + ' chunk' + (disagree === 1 ? ' is' : 's are') + ' described differently by the locations of the files in it (compressed or stored, its compressed size, encrypted or not): Setup reads such a chunk as the location of the file that opens it says; Loupe read each file as its own location says', severity: 'medium' });
+    // Decoded bytes of a chunk no file names (before its first file,
+    // between two): known from the locations, said before anything is
+    // decoded. What follows its last file is said when its end is read.
+    if (!partial) {
+      let gapBytes = 0, places = 0, first = null;
+      for (const ch of model.chunks.values()) {
+        if (!ch.ok || ch.encrypted) continue;
+        const gaps = complement(ch.spans, ch.last);
+        for (const g of gaps) { gapBytes += g[1] - g[0]; places++; if (!first) first = 'bytes ' + fmt(g[0]) + ' to ' + fmt(g[1]) + ' of what the chunk at byte ' + fmt(ch.at) + ' decodes to'; }
+      }
+      if (gapBytes) out.incomplete.push({ what: 'the Inno Setup installer\'s chunks hold bytes no file names: Loupe did not analyse them', why: fmt(gapBytes) + ' decoded bytes in ' + fmt(places) + ' place' + (places === 1 ? '' : 's') + ' lie before or between the files of their chunk (the first: ' + first + ')', severity: 'medium' });
+    }
+    for (const ch of model.chunks.values()) delete ch.spans;
+    const fileAdds = [];
+    for (const { u, ck, ch, at } of fileList) {
+      const l = u.l;
+      if (ch.encrypted) { encrypted++; fileAdds.push([memberPath(u.f.name), l.size, null, 'encrypted']); }
+      else if (!ch.ok) fileAdds.push([memberPath(u.f.name), l.size, (path) => Promise.reject(pay.fail('unreadable', 'its chunk at byte ' + fmt(at) + ' does not start with "zlb\\x1a" or runs past the end of the file', path))]);
+      else fileAdds.push([memberPath(u.f.name), l.size, (path) => pay.read({ kind: 'file', loc: u.f.loc, chunk: ck, key: 'loc:' + u.f.loc + ':' + ck }, path)]);
+    }
     if (encrypted) {
       info.stops.push(fmt(encrypted) + ' files are in encrypted chunks');
       out.incomplete.push({ what: 'files of the Inno Setup installer are encrypted', why: fmt(encrypted) + ' files lie in chunks encrypted with its password: Loupe lists them and does not read them', severity: 'info', unsupported: true });
     }
+    // The members, their paths unique together.
+    const names = InnerFiles.uniquePaths(['[Inno Setup script].iss'].concat(list.map(x => x.path), fileAdds.map(x => x[0]))).slice(1);
+    list.forEach((x, k) => {
+      const path = names[k];
+      const e = InnerFiles.entry(path, x.size, () => x.read(path));
+      e.owner = pay;
+      if (x.set) x.set(e);
+      out.members.push(e);
+    });
+    fileAdds.forEach((x, k) => {
+      const path = names[list.length + k];
+      let e;
+      if (x[3] === 'encrypted') e = InnerFiles.skipped ? InnerFiles.skipped(path, x[1], 'encrypted') : InnerFiles.unreadable(path, x[1]);
+      else e = InnerFiles.entry(path, x[1], () => x[2](path));
+      e.owner = pay;
+      e.inno = 'file';
+      out.members.push(e);
+    });
     // Claims: each chunk a listed, readable file is read from.
     if (!partial) for (const ch of model.chunks.values()) if (ch.ok && !ch.encrypted) claim(ch.at, ch.at + 4 + ch.csize, 'the Inno Setup installer\'s chunks');
     info.listed = out.members.length;
-    info.chunks = model.chunks.size;
+    info.inside = fileAdds.length;
+    info.chunks = new Set(Array.from(model.chunks.values(), ch => ch.start)).size;
     for (const e of out.members) e.source = 'inno';
 
-    // The Pascal script.
-    if (setup.code) {
-      const clock = scriptClock(c.decodeBudget);
-      const t0 = Date.now();
-      const res = ifps(setup.code, { deadline: Date.now() + Math.max(1, MS - clock.inno), wide64: setup.codeVersion !== null && (setup.codeVersion & 0x80000000) !== 0 });
-      clock.inno += Date.now() - t0;
-      info.code = {
-        bytes: setup.code.length, build: res.build, ok: res.ok, error: res.error, functions: res.procs.filter(x => !x.ext).length,
-        exported: res.procs.filter(x => !x.ext && x.name).map(x => x.name).slice(0, FACT_ROWS),
-        imports: res.imports.slice(0, FACT_ROWS).map(x => [x.label, x.dll || '', x.fn || x.label]), nImports: res.imports.length,
-        strings: res.strings.slice(0, FACT_ROWS), nStrings: res.strings.length, stringsCut: !!res.stringsCut, timed: res.timed,
-        bits64: setup.codeVersion !== null && (setup.codeVersion & 0x80000000) !== 0,
-      };
-      codeLines(lines, res, info);
-      if (!res.ok) out.incomplete.push({ what: 'the Inno Setup installer\'s Pascal script was not listed', why: res.error, severity: 'medium' });
-      else if (res.timed) out.incomplete.push({ what: 'the Inno Setup installer\'s Pascal script is listed only in part', why: 'the script walks of this load had their ' + fmt(MS) + ' ms', severity: 'info' });
-    }
-    if (lines.cut) {
-      lines.cut = false;
-      lines.add('; … the listing stops here: over the ' + fmt(lines.cap) + ' characters Loupe writes of it');
-      info.stops.push('the listing is cut at ' + fmt(lines.cap) + ' characters');
-      out.incomplete.push({ what: 'the Inno Setup installer\'s listing stops before its end', why: 'over the ' + fmt(lines.cap) + ' characters Loupe writes of it; every file is listed', severity: 'info' });
-    }
-    const listing = lines.text();
+    // The listing: its head, then each section in ORDER.
+    const top = new Lines(Infinity);
+    top.add('; Inno Setup ' + (info.version || '?') + ' setup data (' + JSON.stringify(id).slice(1, -1) + '), as Loupe lists it: ' + STATES + '.', true);
+    top.add('; Values are quoted as Inno Setup writes them, whole; a character that would end a line or change how the text reads is shown by its code (⟨U+000A⟩).', true);
+    top.add('; What it runs and changes comes first ([Setup], [Run], [UninstallRun], [Registry], [INI], [Icons], [Code]), then what it lists in bulk. Its texts, messages and wizard images are files inside the program.', true);
+    if (code) S.code = { lines: code.lines };
+    const parts = [top.text()];
+    for (const key of ORDER) if (S[key]) parts.push(S[key].lines.text());
+    const listing = parts.join('');
+    parts.length = 0;
     info.scriptChars = listing.length;
-    out.script = scriptFile(listing, info, pay);
+    out.script = scriptFile(listing, info, pay, out);
     if (partial) out.claims.length = 0;
     info.unread = unreadIn(out.claims, Math.min(o0, t.off1 > 0 ? t.off1 : o0), Math.min(bytes.length, t.total > 0 ? t.total : bytes.length));
     return out;
   }
-  // A kept row for the facts: the strings the kind lists, and its words.
-  function factRow(K, r) {
-    const o = {};
-    for (const k of K.strings) if (r.s[k]) o[k] = r.s[k];
-    if (r.flags && r.flags.length) o.Flags = r.flags.map(flag).join(' ');
-    if (K.rec === 'RegistryEntry') { o.Root = r.root; if (r.type) o.ValueType = r.type.replace(/^rt/, '').toLowerCase(); }
-    if (K.rec === 'RunEntry') { if (r.show !== null && own(SW, r.show)) o.ShowCmd = SW[r.show]; if (r.wait) o.Wait = r.wait.replace(/^rw/, '').toLowerCase(); }
-    if (K.rec === 'DeleteEntry' && r.type) o.Type = r.type.replace(/^df/, '').toLowerCase();
-    if (K.rec === 'FileEntry') o.Data = r.uninst ? 'the uninstaller' : r.loc >= 0 ? 'location ' + r.loc : 'none in the installer';
-    if (K.rec === 'LanguageEntry' && r.id !== null) o.LanguageID = '0x' + r.id.toString(16);
-    if (r.bits && r.bits !== 'ebInstallDefault') o.Bitness = r.bits.replace(/^eb/, '').toLowerCase();
-    return o;
+  const SECTION = {};
+  for (const K of KINDS) SECTION[K.key] = K.section;
+  SECTION.setup = 'Setup';
+  SECTION.code = 'Code';
+  // A piece of the setup data named by what its bytes are.
+  function extOf(d, at, n, kind) {
+    const m = (s) => { if (n < s.length) return false; for (let i = 0; i < s.length; i++) if (d[at + i] !== s.charCodeAt(i)) return false; return true; };
+    if (m('BM')) return 'bmp';
+    if (m('\x89PNG\r\n\x1a\n')) return 'png';
+    if (m('{\\rtf')) return 'rtf';
+    return kind === 'text' ? 'txt' : 'bin';
   }
 
   // The listing as a file inside: at most what the contents scan analyses
   // of a text file (INNER_TEXT_BYTES of UTF-8), cut at a line's end, its
-  // last line saying where.
-  function scriptFile(textAll, info, pay) {
+  // last line saying where; a cut is a row (info), so the verdict never
+  // reads "nothing found" over a listing that was not analysed whole.
+  function scriptFile(textAll, info, pay, out) {
     const textCap = lim('INNER_TEXT_BYTES', 2 * 1024 * 1024);
     const room = Math.max(0, textCap - 512);
     let utf8 = 0, lineChars = 0, lineBytes = 0;
@@ -1475,6 +1873,7 @@ const InnoInstaller = (() => {
     e.owner = pay;
     e.text = () => textAll;
     info.scriptFile = cut ? { bytes: lineBytes, of: utf8, cap: textCap } : null;
+    if (cut) out.incomplete.push({ what: 'the Inno Setup installer\'s listing is longer than the contents scan analyses of a text', why: 'its first ' + fmt(lineBytes) + ' of ' + fmt(utf8) + ' bytes are analysed (' + Codecs.fmtSize(textCap) + ' of a text file); what it runs and changes comes first, and the rest is not analysed', severity: 'info' });
     return e;
   }
 
@@ -1557,16 +1956,17 @@ const InnoInstaller = (() => {
     const left = [];
     for (const s of info.stops || []) left.push(s);
     if (info.unread > 0) left.push(fmt(info.unread) + ' byte' + (info.unread === 1 ? '' : 's') + ' of its payload that no decoder reads (between or around its chunks and blocks) are not unpacked: they are left to the program\'s listing');
-    const nf = info.listed - (info.program ? 1 : 0) - (info.dlls ? info.dlls.length : 0);
+    const nf = info.inside;
     const what = nf <= 0 ? 'its setup data names no file in it' : nf === 1 ? 'the one file its setup data names is a file inside it' : 'the ' + fmt(nf) + ' files its setup data names are files inside it';
     if (!left.length && Array.isArray(rows) && rows.length) left.push('its reader says: ' + rows.slice(0, 3).join('; ') + (rows.length > 3 ? '; and ' + fmt(rows.length - 3) + ' more' : ''));
     const guess = info.guess ? '; ' + info.guess : '';
     const sf = info.scriptFile;
     const base = 'read by the Inno Setup installer reader (' + (info.version || '?') + (info.unicode ? ', Unicode' : ', ANSI') + ', ' + (info.compression || '?') + '): ' + what
       + (info.program ? '; the Setup program its loader runs is a file inside it' : '')
+      + (info.data && info.data.length ? '; so are the texts, messages and images its setup data carries' : '')
       + '; ' + STATES + '; its listing is a file inside it' + (sf ? ' (its first ' + fmt(sf.bytes) + ' of ' + fmt(sf.of) + ' bytes, what the contents scan analyses of a text file)' : '') + ' and its facts' + guess;
     if (left.length) return { unpacked: 'partly', why: base + '; ' + left.join('; ') };
-    return { unpacked: 'yes', why: base + (nf > 0 ? '; a chunk that holds bytes no file is read from is said when the contents scan reads its last file' : '') };
+    return { unpacked: 'yes', why: base + (nf > 0 ? '; bytes a chunk holds after its last file are said when the contents scan reads that file' : '') };
   }
 
   const api = { read, unpacked, ifps, unfilter, layoutsFor, IDLE_MS, SLICE, YIELD_MS, _live: live, limits: () => (typeof PARSER_LIMITS !== 'undefined' ? PARSER_LIMITS : {}) };

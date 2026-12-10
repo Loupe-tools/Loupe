@@ -134,13 +134,18 @@ const PARSER_LIMITS = Object.freeze({
   //                       its walk; the clock of the Pascal script walks
   //                       of a load (one for the opened file and every
   //                       installer inside it; one for its contents scan);
-  //                       the characters of a listing kept (the facts and
-  //                       the script file inside). Its files are read under
+  //                       the characters the Pascal script's walk keeps
+  //                       (its listing and its facts); the characters each
+  //                       kind of entry keeps, in units ([Files] four,
+  //                       [Run], [Registry], [INI], [Icons] and the custom
+  //                       messages one each, the others a quarter: about
+  //                       16 M characters in all). Its files are read under
   //                       the contents scan's caps and the load's budgets.
   INNO_SETUP_BYTES:                32 * 1024 * 1024,
   INNO_SETUP_MS:                   5_000,
   INNO_SCRIPT_MS:                  2_000,
   INNO_SCRIPT_CHARS:               8 * 1024 * 1024,
+  INNO_ENTRY_CHARS:                1024 * 1024,
   SEVENZ_MEMBER_CODERS:            8,
   SEVENZ_MEMBER_HOLD:              32 * 1024 * 1024,
   SEVENZ_MEMBER_WINDOWS:           144 * 1024 * 1024,

@@ -138,7 +138,7 @@ test('every layout: the files under their destinations, byte for byte; the Setup
       assert.equal(sha(got[1].bytes), sha(program), label + ': the Setup program');
       assert.equal(got[2].bytes.toString('latin1'), 'MZ decompressor DLL (test)', label + ': the DLL Setup loads');
       const text = got[0].bytes.toString('utf8');
-      assert.match(text, /\[Run\]\nName: "\{tmp\}\\c\.dat"; Parameters: "\/quiet ""x"""; ShowCmd: hidden; Flags: shellexec; Check: "IsAdmin"/, label);
+      assert.match(text, /\[Run\]\nFilename: "\{tmp\}\\c\.dat"; Parameters: "\/quiet ""x"""; ShowCmd: hidden; Flags: shellexec; Check: "IsAdmin"/, label);
       assert.match(text, /\[Registry\]\nRoot: HKCU; Subkey: "Software\\Example"; ValueName: "Path"; ValueData: "\{app\}"; ValueType: string/, label);
       assert.match(text, /external "URLDownloadToFileW@urlmon\.dll" stdcall delayload;/, label);
       assert.match(text, /function "INITIALIZESETUP" \(exported\)[^\n]*\n {2}"https:\/\/example\.invalid\/payload\.bin"\n {2}call external "URLDownloadToFileW@urlmon\.dll"\n {2}"cmd\.exe"\n {2}call external "EXEC"/, label);
@@ -375,7 +375,7 @@ test('damaged blocks, trailing data, odd string lengths', async () => {
 });
 
 test('the Pascal script: tables that refer outside or to themselves, unknown instructions, counts that lie', async () => {
-  const run = (code) => InnoInstaller.ifps(code, { deadline: Date.now() + 2000 });
+  const run = (code, o) => InnoInstaller.ifps(code, Object.assign({ deadline: Date.now() + 2000 }, o || {}));
   // A record type of itself.
   let r = run(B.ifps({ types: [{ t: 11, extra: Buffer.concat([B.op.v(1).subarray(1), Buffer.from([0, 0, 0, 0])]) }] }));
   assert.equal(r.ok, false);
@@ -386,33 +386,51 @@ test('the Pascal script: tables that refer outside or to themselves, unknown ins
   // A procedure whose code lies outside the script.
   r = run(B.ifps({ procs: [{ at: 0xFFFFFF00, len: 100, name: 'X', code: Buffer.alloc(0) }] }));
   assert.equal(r.ok, false);
-  // An instruction it does not know: the function's listing stops there.
+  // An instruction it does not know: the function's listing stops there,
+  // and the stop says what was not listed.
   r = run(B.ifps({ procs: [{ code: Buffer.concat([B.op.push(B.op.ustr(0, 'before')), Buffer.from([77, 1, 2, 3]), B.op.push(B.op.ustr(0, 'after'))]), name: 'F' }] }));
   assert.equal(r.ok, true);
   assert.deepEqual(Array.from(r.strings), ['before']);
   assert.match(r.procs[0].stopped, /instruction Loupe does not know/);
+  assert.equal(r.damaged, true);
+  assert.equal(r.notListed.functions, 1);
+  assert.equal(r.notListed.bytes, 4 + 1 + B.op.ustr(0, 'after').length);
   // A string constant whose length runs past the code.
   r = run(B.ifps({ procs: [{ code: Buffer.concat([Buffer.from([2, 1, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0x7F])]), name: 'F' }] }));
   assert.equal(r.ok, true);
   assert.deepEqual(Array.from(r.strings), []);
-  // A string as many times as fits: kept once, counted every time.
+  assert.equal(r.stops.length, 1);
+  // A string as many times as fits: kept once for the facts, counted and
+  // listed every time.
   const many = Buffer.concat(Array.from({ length: 5000 }, () => B.op.push(B.op.ustr(0, 'same'))));
   r = run(B.ifps({ procs: [{ code: many, name: 'F' }] }));
   assert.deepEqual(Array.from(r.strings), ['same']);
   assert.equal(r.nStrings, 5000);
-  // Procedures past what is listed: a stop, before anything is kept.
+  assert.equal(r.text().split('\n').filter(l => l === '  "same"').length, 5000);
+  assert.equal(r.stops.length, 0);
+  // Procedures past what is read: a stop, before anything is kept.
   r = run(B.ifps({ nProcs: 100000, procs: [] }));
   assert.equal(r.ok, false);
-  // Calls and strings past what the listing keeps: cut, counted, said.
+  // Calls past what the listing keeps: the walk stops at its allowance,
+  // and says so.
   const tiny = Buffer.concat(Array.from({ length: 300000 }, () => B.op.call(0)));
-  r = run(B.ifps({ procs: [{ ext: true, name: 'X' }, { code: tiny, name: 'F' }] }));
+  r = run(B.ifps({ procs: [{ ext: true, name: 'X' }, { code: tiny, name: 'F' }] }), { chars: 64 * 1024 });
   assert.equal(r.ok, true);
-  assert.equal(r.eventsCut, true);
-  assert.equal(r.procs[1].events.length, 262144);
+  assert.equal(r.full, true);
+  assert.ok(r.lines.used <= 64 * 1024 + 512, String(r.lines.used));
+  assert.equal(r.notListed.functions, 1);
+  assert.match(r.stops.join(), /reached the 65,536 characters/);
   // A clock already spent stops the walk, and says so.
   const big = Buffer.concat(Array.from({ length: 20000 }, (_, i) => B.op.push(B.op.ustr(0, 's' + i))));
   r = InnoInstaller.ifps(B.ifps({ procs: [{ code: big, name: 'F' }] }), { deadline: 1 });
   assert.equal(r.timed, true);
+  assert.match(r.stops.join(), /had their/);
+  // Bytes of the script no declaration or function covers.
+  const plain = B.ifps({ procs: [{ code: B.op.ret(), name: 'F' }] });
+  r = run(Buffer.concat([plain, Buffer.from('hidden after the structure')]));
+  assert.equal(r.damaged, true);
+  assert.equal(r.notListed.bytes, 26);
+  assert.match(r.stops.join(), /26 bytes of it lie outside/);
 });
 
 test('budgets and clocks stop the reader with a reason, at info', async () => {
@@ -449,4 +467,272 @@ test('the listing as a file inside is cut at what the scan analyses of a text, a
   assert.ok(f.exeInfo.inno.scriptFile);
   assert.equal(f.exeInfo.inno.entries.registry.n, 3000);
   assert.equal(f.exeInfo.inno.entries.registry.rows.length, 500);
+  // The cut is a row: the verdict never reads "nothing found" over a
+  // listing the scan did not analyse whole.
+  const row = rows(f).find(x => /listing is longer than the contents scan analyses/.test(x.what));
+  assert.ok(row, JSON.stringify(rows(f)));
+  assert.equal(row.severity, 'info');
+  assert.notEqual(wrapper(f).unpacked, 'yes');
 });
+
+// ── What is kept, what is cut, and what is said ───────────────────────────
+// A stored LZMA2 stream (its chunks uncompressed), behind a dictionary
+// byte: what Inno writes for an LZMA2 chunk, without a compressor.
+function lzma2Stored(data, dictByte) {
+  const parts = [Buffer.from([dictByte])];
+  for (let p = 0, first = true; p < data.length || first; p += 65536, first = false) {
+    const c = data.subarray(p, Math.min(data.length, p + 65536));
+    if (!c.length) break;
+    parts.push(Buffer.from([first ? 1 : 2, (c.length - 1) >> 8, (c.length - 1) & 0xFF]), c);
+  }
+  parts.push(Buffer.from([0]));
+  return Buffer.concat(parts);
+}
+const listingOf = async (f) => Buffer.from(await inno(f).find(e => e.innoScript).read()).toString('utf8');
+const named = (f, re) => rows(f).filter(x => re.test(x.what));
+
+test('the Pascal script\'s walk keeps at most its allowance in characters, however many functions share its code', async () => {
+  // 64 functions laid over one code region, every instruction a distinct
+  // string of 2,000 characters: the walk stops at its allowance, the
+  // listing's last line and one row say so, and the compiled script is a
+  // file inside.
+  const strs = Array.from({ length: 400 }, (_, i) => B.op.push(B.op.ustr(0, String(i).padStart(6, '0') + 'x'.repeat(1994))));
+  const region = Buffer.concat(strs);
+  // The region is the one function with code of its own, laid last: its
+  // offset is the script's length less its own.
+  const procsAt = (at) => Array.from({ length: 64 }, (_, i) => ({ at, len: region.length, name: 'F' + i, code: i ? Buffer.alloc(0) : region }));
+  const probe = B.ifps({ procs: procsAt(0) });
+  const code = B.ifps({ procs: procsAt(probe.length - region.length) });
+  const cap = 256 * 1024;
+  const r = InnoInstaller.ifps(code, { deadline: Date.now() + 5000, chars: cap });
+  assert.equal(r.full, true);
+  assert.ok(r.lines.used <= cap + 1024, String(r.lines.used));
+  assert.ok(r.strings.reduce((n, x) => n + x.length, 0) <= cap / 8);
+  assert.ok(r.notListed.functions > 50);
+  assert.match(r.text(), /; the listing of the script stops here: its listing reached the 262,144 characters Loupe keeps of a script/);
+  const s = spec(ID7, { over: { code } });
+  const f = await withLimits({ INNO_SCRIPT_CHARS: cap }, () => analyse(B.build(L, s).bytes));
+  const row = named(f, /Pascal script is listed only in part/);
+  assert.equal(row.length, 1, JSON.stringify(rows(f)));
+  assert.equal(row[0].severity, 'info');
+  assert.match(row[0].why, /functions are not listed whole/);
+  const cs = inno(f).find(e => e.path === '[Inno Setup compiled script].bin');
+  assert.ok(cs);
+  assert.equal(sha(Buffer.from(await cs.read())), sha(code));
+  assert.notEqual(wrapper(f).unpacked, 'yes');
+});
+
+test('a byte no instruction starts with stops a function\'s listing: a row, and the compiled script is a file inside', async () => {
+  const body = Buffer.concat([B.op.push(B.op.ustr(0, 'before-junk')), Buffer.from([0x0B, 1, 0, 0, 0, 0xEE]), B.op.push(B.op.ustr(0, 'https://example.invalid/after-junk')), B.op.call(0), B.op.ret()]);
+  const code = B.ifps({ procs: [{ ext: true, name: 'MSGBOX' }, { code: body, name: 'INITIALIZESETUP' }] });
+  const f = await analyse(B.build(L, spec(ID7, { over: { code } })).bytes);
+  const row = named(f, /Pascal script is listed only in part/);
+  assert.equal(row.length, 1, JSON.stringify(rows(f)));
+  assert.equal(row[0].severity, 'medium');
+  assert.match(row[0].why, /an instruction Loupe does not know \(238\)/);
+  const cs = inno(f).find(e => e.path === '[Inno Setup compiled script].bin');
+  assert.ok(cs, inno(f).map(e => e.path).join());
+  assert.ok(Buffer.from(await cs.read()).includes(Buffer.from('https://example.invalid/after-junk', 'utf16le')));
+  assert.match(await listingOf(f), / {2}; its listing stops here: an instruction Loupe does not know \(238\)/);
+});
+
+test('an installer keeps one chunk\'s decoder at a time, its window no larger than its files reach', async () => {
+  const K = 6;
+  const s = spec(ID7);
+  s.header.fields.CompressMethod = 'cmLZMA2';
+  s.entries.files = [];
+  s.locations = [];
+  s.chunks = [];
+  for (let k = 0; k < K; k++) {
+    const a = Buffer.from('file A of chunk ' + k);
+    const big = RANGE(100 * 1024, k + 1);
+    s.chunks.push({ method: 'raw', data: lzma2Stored(Buffer.concat([a, big]), 40) });
+    s.locations.push({ chunk: k, sub: 0, size: a.length, flags: ['ChunkCompressed'], sha: B.sha(a) });
+    s.locations.push({ chunk: k, sub: a.length, size: big.length, flags: ['ChunkCompressed'], sha: B.sha(big) });
+    s.entries.files.push({ s: { DestName: '{app}\\a' + k + '.txt' }, f: { LocationEntry: 2 * k } });
+    s.entries.files.push({ s: { DestName: '{app}\\b' + k + '.bin' }, f: { LocationEntry: 2 * k + 1 } });
+  }
+  await withLimits({ INNER_MAX_FILE_BYTES: 64 * 1024, DECODE_MAX_WINDOW: 8 * 1024 * 1024 }, async () => {
+    const f = await analyse(B.build(L, s).bytes);
+    const m = inno(f);
+    const pay = m[0].owner;
+    for (let k = 0; k < K; k++) {
+      const a = m.find(e => e.path === '{app}/a' + k + '.txt');
+      assert.equal(Buffer.from(await a.read()).toString(), 'file A of chunk ' + k);
+      // The B file of each chunk is over the per-file cap: never read, so
+      // its chunk's end is never reached; its decoder is let go all the
+      // same when the next chunk is read.
+      assert.ok(pay.runs.size <= 1, k + ': ' + pay.runs.size + ' decoders kept');
+      for (const r of pay.runs.values()) assert.ok(ctx.Codecs.footprint(r.s, null) < 1024 * 1024 + 300 * 1024, String(ctx.Codecs.footprint(r.s, null)));
+    }
+    assert.ok(InnoInstaller._live.length <= 1);
+  });
+});
+
+test('each file is read as its own location says; locations of one chunk that disagree are said once', async () => {
+  const real = Buffer.from('PAYLOAD-MARKER-B '.repeat(12));
+  const decoy = Buffer.from('DCOY');
+  const s = spec(ID6);
+  s.chunks = [{ method: 'zlib', data: Buffer.concat([decoy, real]) }];
+  s.entries.files = [
+    { s: { DestName: '{tmp}\\decoy.txt' }, f: { LocationEntry: 0 } },
+    { s: { DestName: '{app}\\real.txt' }, f: { LocationEntry: 1 } },
+  ];
+  s.locations = [
+    { chunk: 0, sub: 0, size: 4, flags: [], sha: B.sha1(decoy) },
+    { chunk: 0, sub: 4, size: real.length, flags: ['ChunkCompressed'], sha: B.sha1(real) },
+  ];
+  const db = new ctx.CodecBudget();
+  const f = await analyse(B.build(L, s).bytes, { _decodeBudget: db });
+  assert.equal(named(f, /disagree about the chunks/).length, 1);
+  assert.equal(named(f, /disagree about the chunks/)[0].severity, 'medium');
+  const m = inno(f);
+  const r = m.find(e => e.path === '{app}/real.txt');
+  assert.equal(Buffer.from(await r.read()).toString(), real.toString());
+  assert.equal(named(f, /does not match the checksum|cut short/).length, 0, JSON.stringify(rows(f)));
+  // Read one way, then the other, then the first again: each read starts
+  // the chunk again, and each is charged.
+  const d = m.find(e => e.path === '{tmp}/decoy.txt');
+  await d.read();
+  const used = db.used;
+  const r2 = m.find(e => e.path === '{app}/real.txt');
+  r2.owner.last = null;
+  await r2.read();
+  assert.ok(db.used > used, used + ' → ' + db.used);
+});
+
+test('each kind of entry keeps within its own allowance: [Run] is listed whole after [Registry] runs out, and what was not kept is said', async () => {
+  const s = spec(ID7);
+  s.entries.registry = Array.from({ length: 300 }, (_, i) => ({ s: { Subkey: 'Software\\Example', ValueName: 'v' + i, ValueData: 'd'.repeat(2048) }, f: { RootKey: 0x80000002, Typ: 'rtString' } }));
+  s.entries.run = [{ s: { Name: '{sys}\\cmd.exe', Parameters: '/c echo RUN-AFTER-KEEP' }, f: { ShowCmd: 0 } }];
+  const f = await withLimits({ INNO_ENTRY_CHARS: 64 * 1024 }, () => analyse(B.build(L, s).bytes));
+  const text = await listingOf(f);
+  assert.match(text, /\[Run\]\nFilename: "\{sys\}\\cmd\.exe"; Parameters: "\/c echo RUN-AFTER-KEEP"; ShowCmd: hidden/);
+  const row = named(f, /entries are listed only in part/);
+  assert.equal(row.length, 1);
+  assert.equal(row[0].severity, 'info');
+  assert.match(row[0].why, /^\[Registry\] [\d,]+ of 300 entries/);
+  assert.match(text, /; [\d,]+ of its 300 entries are not listed \(entry \d+, entry \d+, entry \d+, …\): past the 65,536 characters Loupe keeps of \[Registry\]/);
+  const reg = f.exeInfo.inno.entries.registry;
+  assert.ok(reg.lost > 0);
+  assert.ok(reg.rows.some(x => x._notKept));
+  const t = ReportFacts.collect(f).groups.find(x => x.key === 'inno.registry');
+  assert.ok(Array.from(t.rows).some(x => /^\(not kept/.test(x[0])));
+  const run = f.exeInfo.inno.entries.run.rows[0];
+  assert.equal(run.Name, '{sys}\\cmd.exe');
+  assert.equal(run.Parameters, '/c echo RUN-AFTER-KEEP');
+  // One value larger than what its kind keeps is not kept; the entries
+  // after it are.
+  const s2 = spec(ID7);
+  s2.entries.run = [{ s: { Name: 'x.exe', Parameters: 'p'.repeat(80 * 1024) } }, { s: { Name: 'y.exe', Parameters: 'after the big one' } }];
+  const g = await withLimits({ INNO_ENTRY_CHARS: 64 * 1024 }, () => analyse(B.build(L, s2).bytes));
+  assert.match(await listingOf(g), /Filename: "y\.exe"; Parameters: "after the big one"/);
+  assert.match(named(g, /entries are listed only in part/)[0].why, /\[Run\] 1 of 2 entries/);
+  // The cheapest entries (no values at all) spend an allowance as well:
+  // each is a line, and past it they are said.
+  const s3 = spec(ID7);
+  s3.entries.dirs = Array.from({ length: 2000 }, () => ({ s: {} }));
+  const h = await withLimits({ INNO_ENTRY_CHARS: 64 * 1024 }, () => analyse(B.build(L, s3).bytes));
+  assert.match(named(h, /entries are listed only in part/)[0].why, /\[Dirs\] [\d,]+ of 2,000 entries/);
+  assert.match(await listingOf(h), /\[Run\]\nFilename: "\{tmp\}\\c\.dat"/);
+});
+
+test('a value is whole in the listing; the facts cut it with its length', async () => {
+  const s = spec(ID7);
+  const enc = 'VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAAnAGgAZQBsAGwAbwAnAA==';
+  s.entries.run = [{ s: { Name: 'powershell.exe', Parameters: ' '.repeat(2100) + '-nop -w hidden -enc ' + enc }, f: { ShowCmd: 0 } }];
+  const f = await analyse(B.build(L, s).bytes);
+  const text = await listingOf(f);
+  assert.ok(text.includes('Parameters: "' + ' '.repeat(2100) + '-nop -w hidden -enc ' + enc + '"'));
+  const p = f.exeInfo.inno.entries.run.rows[0].Parameters;
+  assert.ok(p.length < 2100);
+  assert.match(p, /…⟨2,176 characters⟩$/);
+  assert.equal(named(f, /listed only in part/).length, 0);
+});
+
+test('the listing puts what the installer runs and changes before what it lists in bulk; a listing cut for the scan is a row', async () => {
+  const s = spec(ID7);
+  s.entries.messages = Array.from({ length: 200 }, (_, i) => ({ s: { Name: 'm' + i, Value: 'v'.repeat(2000) }, f: { LangIndex: 0 } }));
+  s.entries.run = [{ s: { Name: 'powershell.exe', Parameters: '-nop -w hidden -enc ZQBjAGgAbwA=' }, f: { ShowCmd: 0 } }];
+  const f = await withLimits({ INNER_TEXT_BYTES: 64 * 1024 }, () => analyse(B.build(L, s).bytes));
+  const whole = inno(f).find(e => e.innoScript).text();
+  const at = (re) => whole.search(re);
+  const order = [/\n\[Setup\]\n/, /\n\[Run\]\n/, /\n\[Registry\]\n/, /\n\[Code\]\n/, /\n\[Files\]\n/, /\n\[Languages\]\n/, /\n\[CustomMessages\]\n/].map(at);
+  assert.ok(order.every((v, i) => v > 0 && (i === 0 || v > order[i - 1])), String(order));
+  const text = await listingOf(f);
+  assert.match(text, /Parameters: "-nop -w hidden -enc ZQBjAGgAbwA="/);
+  assert.match(text, /function "INITIALIZESETUP"/);
+  const row = named(f, /listing is longer than the contents scan analyses/);
+  assert.equal(row.length, 1);
+  assert.equal(row[0].severity, 'info');
+});
+
+test('the wizard images, the licence and information texts and each language\'s messages are files inside, each named by its bytes', async () => {
+  const bmp = Buffer.concat([Buffer.from('BM'), RANGE(300, 9)]);
+  const png = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), RANGE(200, 10)]);
+  const blob = RANGE(5000, 11);
+  for (const [id, k] of [[ID7, 0], [ID6, 0], ['Inno Setup Setup Data (5.4.2)', 0]]) {
+    const s = spec(id, { layoutIndex: k });
+    const sets = lay(id, k).ver >= 0x06070000 ? 6 : lay(id, k).ver >= 0x06060000 ? 4 : lay(id, k).ver >= 0x05060000 ? 2 : 0;
+    s.images = sets ? [[bmp, png], [blob]].concat(Array.from({ length: sets - 2 }, () => [])) : [[bmp], [blob]];
+    s.header.ansi = { LicenseText: Buffer.from('{\\rtf1 licence}'), InfoBeforeText: Buffer.from('read me first') };
+    s.entries.languages[0].a = { Data: Buffer.from('Inno Setup Messages (6.5.0) (u) messages'), LicenseText: Buffer.from('a licence in english') };
+    const f = await analyse(B.build(L, s).bytes);
+    const label = id;
+    const m = inno(f);
+    const want = {
+      '[Inno Setup licence].rtf': Buffer.from('{\\rtf1 licence}'),
+      '[Inno Setup information before].txt': Buffer.from('read me first'),
+      '[Inno Setup language 1 messages].bin': Buffer.from('Inno Setup Messages (6.5.0) (u) messages'),
+      '[Inno Setup language 1 licence].txt': Buffer.from('a licence in english'),
+      '[Inno Setup wizard image 1].bmp': bmp,
+      '[Inno Setup small wizard image 1].bin': blob,
+    };
+    if (sets) want['[Inno Setup wizard image 2].png'] = png;
+    for (const [path, bytes] of Object.entries(want)) {
+      const e = m.find(x => x.path === path);
+      assert.ok(e, label + ': ' + path + ' in ' + m.map(x => x.path).join(', '));
+      assert.equal(sha(Buffer.from(await e.read())), sha(bytes), label + ': ' + path);
+    }
+    assert.equal(wrapper(f).unpacked, 'yes', label + ': ' + wrapper(f).why);
+    assert.deepEqual(rows(f, 'medium'), [], label);
+  }
+  // Past BLOB_FILES pieces, the rest are counted and said.
+  const s = spec(ID7);
+  s.entries.languages = Array.from({ length: 1030 }, (_, i) => ({ s: { Name: 'l' + i }, a: { LicenseText: Buffer.from('L') } }));
+  const f = await analyse(B.build(L, s).bytes);
+  assert.equal(inno(f).filter(e => /^\[Inno Setup language/.test(e.path)).length, 1024);
+  assert.match(named(f, /setup data is listed only in part/)[0].why, /^6 more texts, messages or images \(6 bytes\)/);
+});
+
+test('decoded bytes of a chunk that no file names are said before anything is decoded', async () => {
+  const a = Buffer.from('file A..'), b = Buffer.from('file B..');
+  const s = spec(ID7);
+  s.chunks = [{ method: 'zlib', data: Buffer.concat([Buffer.alloc(50, 7), a, RANGE(4096, 5), b]) }];
+  s.entries.files = [{ s: { DestName: '{app}\\a.txt' }, f: { LocationEntry: 0 } }, { s: { DestName: '{app}\\b.txt' }, f: { LocationEntry: 1 } }];
+  s.locations = [{ chunk: 0, sub: 50, size: 8, flags: ['ChunkCompressed'], sha: B.sha(a) }, { chunk: 0, sub: 50 + 8 + 4096, size: 8, flags: ['ChunkCompressed'], sha: B.sha(b) }];
+  const f = await analyse(B.build(L, s).bytes);
+  const row = named(f, /chunks hold bytes no file names/);
+  assert.equal(row.length, 1, JSON.stringify(rows(f)));
+  assert.equal(row[0].severity, 'medium');
+  assert.match(row[0].why, /^4,146 decoded bytes in 2 places lie before or between the files of their chunk \(the first: bytes 0 to 50 /);
+});
+
+test('when the file locations were not read, nothing is said of the locations the entries name', async () => {
+  const s = spec(ID7);
+  s.block2Opts = { badChunk: 0 };
+  const f = await analyse(B.build(L, s).bytes);
+  assert.equal(named(f, /file locations were not read/).length, 1);
+  assert.equal(named(f, /name locations it does not have/).length, 0);
+});
+
+test('invisible and direction characters are shown by their code; [Run] writes its program as Filename', async () => {
+  const s = spec(ID7);
+  const chars = ['\u061C', '\u200B', '\u200C', '\u2060', '\u2064', '\u2066', '\u2069', '\uFEFF', '\u00AD', '\u180E', '\uDB40\uDC41', '\uD800'];
+  s.entries.run = [{ s: { Name: 'a' + chars.join('b') + 'c.exe' }, f: { ShowCmd: 1 } }];
+  const f = await analyse(B.build(L, s).bytes);
+  const text = await listingOf(f);
+  const line = text.split('\n').find(l => l.startsWith('Filename: '));
+  assert.equal(line, 'Filename: "a⟨U+061C⟩b⟨U+200B⟩b⟨U+200C⟩b⟨U+2060⟩b⟨U+2064⟩b⟨U+2066⟩b⟨U+2069⟩b⟨U+FEFF⟩b⟨U+00AD⟩b⟨U+180E⟩b⟨U+E0041⟩b⟨U+D800⟩c.exe"');
+});
+

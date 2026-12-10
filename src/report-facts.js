@@ -571,7 +571,7 @@ const ReportFacts = (() => {
     if (!n) return;
     const hd = n.header || {};
     const code = n.code || null;
-    const files = Math.max(0, (n.listed || 0) - (n.program ? 1 : 0) - arr(n.dlls).length);
+    const files = Number.isFinite(n.inside) ? n.inside : Math.max(0, (n.listed || 0) - (n.program ? 1 : 0) - arr(n.dlls).length);
     out.fields('inno', 'Inno Setup installer', [
       ['Version', str(n.version)],
       ['Setup data id', str(n.id)],
@@ -592,8 +592,10 @@ const ReportFacts = (() => {
       ['DLLs Setup loads', arr(n.dlls).length ? arr(n.dlls).map(d => d.path + ' (' + d.size + ' bytes)').join(', ') : null],
       ['[Files] entries', n.files === undefined ? null : n.files],
       ['Files inside', n.id ? files : null],
+      ['Setup data files inside', arr(n.data).length ? arr(n.data).map(d => d.path + ' (' + d.size + ' bytes)').join(', ') : null],
       ['[Files] entries with no data in it', n.external || null],
-      ['Pascal script', code ? code.bytes + ' bytes' + (code.ok ? ', ' + code.functions + ' functions, ' + code.nImports + ' imported, ' + code.nStrings + ' strings' : ': ' + str(code.error)) : null],
+      ['Pascal script', code ? code.bytes + ' bytes' + (code.ok ? ', ' + code.functions + ' functions, ' + code.nImports + ' imported, ' + code.nStrings + ' strings' : ': ' + str(code.error))
+        + (code.notListed ? '; not listed: ' + (code.ok ? code.notListed.functions + ' functions, ' : '') + code.notListed.bytes + ' bytes (its compiled bytes are a file inside it)' : '') : null],
       ['What this lists', str(n.states)],
       ['Not read', arr(n.stops).length ? join(n.stops, '; ') : null],
       ['Listing', n.scriptChars ? n.scriptChars + ' characters (the listing file inside it' + (n.scriptFile ? ': its first ' + n.scriptFile.bytes + ' of ' + n.scriptFile.of + ' bytes, what the contents scan analyses of a text file' : '') + ')' : null],
@@ -602,8 +604,10 @@ const ReportFacts = (() => {
     for (const [k, title, cols] of INNO_ENTRIES) {
       const l = e[k];
       if (!l || !arr(l.rows).length) continue;
-      out.table('inno.' + k, title, cols, arr(l.rows).map(r => cols.map(c => str(r[c]))), { keys: 'file' });
-      if (l.n > l.rows.length) out.list('inno.' + k + '.more', title + ', not kept', [(l.n - l.rows.length) + ' more (the listing file inside it has them all)']);
+      // An entry whose values were not kept says so in its first column.
+      out.table('inno.' + k, title, cols, arr(l.rows).map(r => (r && r._notKept ? cols.map((c, i) => (i ? null : '(not kept: past the characters Loupe keeps of this kind)')) : cols.map(c => str(r[c])))), { keys: 'file' });
+      const more = l.n - arr(l.rows).length;
+      if (more > 0 || l.lost) out.list('inno.' + k + '.more', title + ', not kept', [(more > 0 ? more + ' more' : '') + (more > 0 && l.lost ? '; ' : '') + (l.lost ? l.lost + ' of this kind are not listed: past the characters Loupe keeps of it' : ' (the listing file inside it has them all)')]);
     }
     if (code && code.ok) {
       if (arr(code.imports).length) out.table('inno.imports', 'Inno Setup: functions its Pascal script imports', ['Function', 'DLL'], arr(code.imports).map(x => [str(x[2]), str(x[1]) || null]), { keys: 'file' });

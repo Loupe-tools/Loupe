@@ -1655,6 +1655,9 @@ const NsisInstaller = (() => {
     out.script = script;
     info.scriptChars = text.length;
     info.scriptFile = fileCut ? { bytes: lineBytes, of: utf8, cap: textCap } : null;
+    // A cut is a row, so the verdict never reads "nothing found" over a
+    // listing the contents scan did not analyse whole.
+    if (fileCut) out.incomplete.push({ what: 'the NSIS installer\'s script listing is longer than the contents scan analyses of a text', why: 'its first ' + fmt(lineBytes) + ' of ' + fmt(utf8) + ' bytes are analysed (' + Codecs.fmtSize(textCap) + ' of a text file); the rest is not analysed', severity: 'info' });
     out.scriptText = text;
 
     // The members, in the order their data lies (a solid stream is then

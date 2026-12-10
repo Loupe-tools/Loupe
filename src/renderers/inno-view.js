@@ -35,6 +35,9 @@ const InnoView = (() => {
     ['languages', '[Languages]', ['Name', 'LanguageName', 'LanguageID']],
   ];
 
+  // The files its [Files] entries name that are files inside it.
+  const inside = (m) => (Number.isFinite(m.inside) ? m.inside : Math.max(0, (m.listed || 0) - (m.program ? 1 : 0) - (m.dlls ? m.dlls.length : 0)));
+
   function note(text) {
     const d = document.createElement('div');
     d.className = 'pe-rich-info';
@@ -70,10 +73,15 @@ const InnoView = (() => {
     }
     if (m.program) rows.push(['Setup program', fmt(m.program.size) + ' bytes (from ' + (m.program.packed === null ? '?' : fmt(m.program.packed)) + ' packed at byte ' + fmt(m.program.offset) + '): the program its loader unpacks and runs, a file inside it']);
     for (const d of m.dlls || []) rows.push(['DLL Setup loads', d.path + ', ' + fmt(d.size) + ' bytes: ' + d.what]);
-    rows.push(['Files', fmt(m.files) + ' [Files] entries; ' + fmt(Math.max(0, m.listed - (m.program ? 1 : 0) - (m.dlls ? m.dlls.length : 0))) + ' with data in this file are files inside it' + (m.external ? '; ' + fmt(m.external) + ' with no data in it (the uninstaller, external files)' : '')]);
+    rows.push(['Files', fmt(m.files) + ' [Files] entries; ' + fmt(inside(m)) + ' with data in this file are files inside it' + (m.external ? '; ' + fmt(m.external) + ' with no data in it (the uninstaller, external files)' : '')]);
+    for (const d of m.data || []) rows.push(['Setup data file', d.path + ', ' + fmt(d.size) + ' bytes: ' + d.what + ', a file inside it']);
     const counts = Object.keys(c).filter(k => c[k]).map(k => k + ' ' + fmt(c[k]));
     if (counts.length) rows.push(['Entries', counts.join(', ')]);
-    if (m.code) rows.push(['Pascal script', fmt(m.code.bytes) + ' bytes' + (m.code.ok ? ', ' + fmt(m.code.functions) + ' functions, ' + fmt(m.code.nImports) + ' imported, ' + fmt(m.code.nStrings) + ' strings' + (m.code.bits64 ? ' (compiled for 64-bit Setup)' : '') : ': ' + (m.code.error || 'not read'))]);
+    if (m.code) {
+      const nl = m.code.notListed;
+      rows.push(['Pascal script', fmt(m.code.bytes) + ' bytes' + (m.code.ok ? ', ' + fmt(m.code.functions) + ' functions, ' + fmt(m.code.nImports) + ' imported, ' + fmt(m.code.nStrings) + ' strings' + (m.code.bits64 ? ' (compiled for 64-bit Setup)' : '') : ': ' + (m.code.error || 'not read'))
+        + (nl ? '; not listed: ' + (m.code.ok ? fmt(nl.functions) + ' functions and ' : '') + fmt(nl.bytes) + ' bytes of its code (its compiled bytes are a file inside it)' : '')]);
+    }
     rows.push(['What this is', m.states]);
     if (m.stops && m.stops.length) rows.push(['Not read', m.stops.join('; ')]);
     box.appendChild(r._buildTable(['Field', 'Value'], rows));
@@ -82,7 +90,9 @@ const InnoView = (() => {
       const l = e[k];
       if (!l || !l.rows || !l.rows.length) continue;
       box.appendChild(sub(title + ' (' + fmt(l.n) + (l.n > l.rows.length ? ', the first ' + fmt(l.rows.length) + ' shown' : '') + ')'));
-      box.appendChild(r._buildTable(cols, l.rows.map(row => cols.map(col => (row[col] === undefined ? '' : String(row[col]))))));
+      box.appendChild(r._buildTable(cols, l.rows.map(row => (row._notKept ? cols.map((c, i) => (i ? '' : '(not kept: past the characters Loupe keeps of this kind)'))
+        : cols.map(col => (row[col] === undefined ? '' : String(row[col])))))));
+      if (l.lost) box.appendChild(note(fmt(l.lost) + ' of these entries are not listed: past the characters Loupe keeps of this kind.'));
     }
     const code = m.code;
     if (code && code.ok) {
@@ -120,7 +130,7 @@ const InnoView = (() => {
   function sections(m, r, opts) {
     const out = [];
     if (!m || !m.id) return out;
-    const files = Math.max(0, (m.listed || 0) - (m.program ? 1 : 0) - (m.dlls ? m.dlls.length : 0));
+    const files = inside(m);
     out.push(r._renderSection('💿 Inno Setup installer · ' + (m.version || '?') + ' · ' + fmt(files) + ' files', summary(m, r), 0, { cardId: 'inno' }));
     const s = opts && opts.script;
     const text = s && typeof s.text === 'function' ? s.text() : null;
