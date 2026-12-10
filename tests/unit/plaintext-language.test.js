@@ -42,7 +42,7 @@ test('neither: no language, so the text is plain and has no Format button', () =
   assert.equal(lang('clipboard.txt', 'text/plain', null), null);
   assert.equal(lang('example0.hash', '', null), null);
   // Kinds with no grammar, and names that are not kinds.
-  for (const k of ['au3', 'scpt', 'filterlist', '__proto__', 'constructor', 'toString', 'hasOwnProperty', '']) {
+  for (const k of ['au3', 'scpt', 'iss', 'filterlist', '__proto__', 'constructor', 'toString', 'hasOwnProperty', '']) {
     assert.equal(lang('x.txt', '', k), null, k);
   }
 });
