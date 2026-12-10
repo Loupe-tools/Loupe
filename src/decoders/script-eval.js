@@ -1895,7 +1895,8 @@ const ScriptEval = (() => {
         else { const id = this.idKey(p); t += id === null ? '\u0001' : id; }
         if (t.length > 4 * ARG_CHARS) break;
       }
-      t = upcase(t).replace(/\//g, '\\');
+      // (As `key` reads a path: `/` for `\`, a run of them one.)
+      t = upcase(t).replace(/\//g, '\\').replace(/\\{2,}/g, '\\');
       this.b.work(t.length);
       const before = (c) => c === undefined || /[\s"'=:,;(<>|&@^]/.test(c);
       const after = (c) => c === undefined || /[\s"',;)<>|&^]/.test(c);
