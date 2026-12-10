@@ -1020,8 +1020,12 @@ const ReportFacts = (() => {
     else {
       switch (u.sink) {
         case 'write': t = how + 'saved to ' + file; break;
-        case 'exec': t = u.as === 'file' ? how + 'saved to ' + file + ' and run' : u.as === 'code' ? how + 'run as code' + (u.by ? ' (' + String(u.by) + ')' : '')
-          : u.as === 'arg' ? how + 'given to a command as an argument' : how + 'run as a command'; break;
+        // (Run by the script itself: as a command, or saved to a file it
+        // starts; handed to another program: a file it opens, a command
+        // line that names the file or holds the value.)
+        case 'exec': t = u.as === 'file' ? how + 'saved to ' + file + ' and run' : u.as === 'open' ? how + 'saved to ' + file + ' and opened'
+          : u.as === 'named' ? how + 'saved to ' + file + ', named in a command line of ' + String(u.by || '') : u.as === 'line' ? how + 'in a command line of ' + String(u.by || '')
+            : how + 'run as a command'; break;
         case 'eval': t = how + 'run as code'; break;
         case 'net': t = how + 'sent in another request'; break;
         case 'registry': t = how + 'written to the registry'; break;
@@ -1029,7 +1033,7 @@ const ReportFacts = (() => {
       }
     }
     if (u.uncalled) return t + ' (in a function nothing calls)';
-    return u.may ? 'maybe ' + t : t;
+    return u.may ? 'maybe ' + t : u.onAnswer ? t + ', depending on the answer' : t;
   }
   function scriptRun(out, f) {
     const found = arr(f.scriptBehaviour).filter(b => b && typeof b === 'object' && (arr(b.effects).length || arr(b.needs).length)).slice(0, 4);
