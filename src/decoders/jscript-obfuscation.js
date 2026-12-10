@@ -4256,8 +4256,14 @@ const JsEval = (() => {
         this.miss(node);
         // (An array's own method on one whose items are not known changes
         // that array only, unless it is handed a function.)
-        if (lostObj(o) && o.was === 'arr' && !unkKey(k) && MUTATING.has(toStr(k))) this.intoLost(o, args);
-        if (lostObj(o) && o.was === 'arr' && !unkKey(k) && ARRAY_METHODS.has(toStr(k)) && !args.some(x => isUnk(x) || isT(x, 'fn') || isT(x, 'native'))) return this.computed(node, this.oOfAll(args, o));
+        // (What an array's method puts in a lost array: `intoLost`. On one
+        // that holds only what came from somewhere, `pure`, what it gives
+        // is computed from that, as followed.)
+        const lo = lostObj(o) && o.was === 'arr' && !unkKey(k) ? o.of || o : null;
+        const km = lo ? toStr(k) : '';
+        if (lo && MUTATING.has(km)) this.intoLost(lo, km === 'push' || km === 'unshift' ? args : km === 'splice' ? args.slice(2) : km === 'fill' ? args.slice(0, 1) : []);
+        if (lo && lo.pure && ARRAY_METHODS.has(km) && !CALLS_BACK.has(km) && !args.some(x => isT(x, 'fn') || isT(x, 'native'))) return this.withOrigins(unk(node), Object.assign({}, o, { o: lo.o, arr: true }), args, km);
+        if (lo && ARRAY_METHODS.has(km) && !args.some(x => isUnk(x) || isT(x, 'fn') || isT(x, 'native'))) return this.computed(node, this.oOfAll(args, o));
         // (A method of a built-in the model does not have: `Reflect.set`,
         // `JSON.parse` with a reviver.)
         // (Or a method reached from a built-in's name whose value is not
