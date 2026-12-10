@@ -580,5 +580,5 @@ test('launch: a program that is one of a few paths, each naming the same program
     + "sh.Run(p + ' ' + f.GetFile('C:\\\\t\\\\a.dll').ShortPath + ',Start');";
   assert.deepEqual(run(src).said, ['the answer to GET http://dl.example.invalid/next is saved to C:\\t\\a.dll and run (WScript.Shell.Run: rundll32)']);
   // Two programs: which one is not known, nor whether it runs the file.
-  assert.deepEqual(run(src.replace('SysWOW64\\\\\\\\rundll32', 'SysWOW64\\\\\\\\notepad')).said, []);
+  assert.deepEqual(run(src.replace(/SysWOW64(\\+)rundll32/, 'SysWOW64$1notepad')).said, []);
 });
