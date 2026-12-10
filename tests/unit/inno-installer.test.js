@@ -425,6 +425,12 @@ test('the Pascal script: tables that refer outside or to themselves, unknown ins
   r = InnoInstaller.ifps(B.ifps({ procs: [{ code: big, name: 'F' }] }), { deadline: 1 });
   assert.equal(r.timed, true);
   assert.match(r.stops.join(), /had their/);
+  // The text its declarations hold is listed: type names, a procedure's
+  // declaration.
+  r = run(B.ifps({ types: [{ t: 28, export: 'HIDDEN-' + 'x'.repeat(5000) }], procs: [{ code: B.op.ret(), name: 'F', decl: 'https://example.invalid/in-decl' }] }));
+  assert.ok(r.text().includes('type (exported) "HIDDEN-' + 'x'.repeat(5000) + '"'));
+  assert.match(r.text(), /function "F" \(exported\) declared "https:\/\/example\.invalid\/in-decl";/);
+  assert.equal(r.stops.length, 0);
   // Bytes of the script no declaration or function covers.
   const plain = B.ifps({ procs: [{ code: B.op.ret(), name: 'F' }] });
   r = run(Buffer.concat([plain, Buffer.from('hidden after the structure')]));

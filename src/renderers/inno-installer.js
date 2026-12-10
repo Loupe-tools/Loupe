@@ -427,6 +427,18 @@ const InnoInstaller = (() => {
     return { s, a, base };
   }
 
+  // The same record read past, nothing made (a walk that keeps nothing).
+  function skipRecord(cur, R) {
+    for (let i = 0; i < R.strings.length; i++) {
+      const n = cur.len();
+      if (cur.wide && (n & 1)) throw new Damage('a string of ' + fmt(n) + ' bytes, odd in a Unicode build');
+      cur.p += n;
+    }
+    for (let i = 0; i < R.ansi.length; i++) cur.p += cur.len();
+    cur.need(R.size);
+    cur.p += R.size;
+  }
+
   // A fixed field: a number, an enumeration's name, a set's names.
   function num(d, base, R, name) {
     const f = R && R.f.get(name);
@@ -558,6 +570,8 @@ const InnoInstaller = (() => {
       out.kinds[K.key] = { n };
       for (let i = 0; i < n; i++) {
         if (++records % CLOCK_RECORDS === 0 && deadline && Date.now() > deadline) throw LATE;
+        // A kind that keeps nothing more is read past (its entries counted).
+        if (K.rec !== 'LanguageEntry' && (!ctx.entry || (ctx.spent && ctx.spent(K)))) { skipRecord(cur, R); if (ctx.entry) ctx.entry(K, null, i); continue; }
         const r = readRecord(cur, R);
         if (K.rec === 'LanguageEntry') {
           const L0 = 'language ' + (i + 1);
@@ -757,17 +771,27 @@ const InnoInstaller = (() => {
       // What is kept of each type and procedure is bounded by count.
       if (nTypes > IFPS_ITEMS || nProcs > IFPS_ITEMS) { res.error = 'its compiled script declares ' + fmt(Math.max(nTypes, nProcs)) + ' types or procedures, more than the ' + fmt(IFPS_ITEMS) + ' Loupe reads'; return notRead(); }
       const base = [];
+      // The text its declarations hold (type, variable and attribute names,
+      // attributes' strings) is listed too, before its functions, so that
+      // only numbers and opcodes of the script are left out of the listing.
+      const decl = (prefix, at, n, wide) => {
+        if (res.full || !(n > 0)) return;
+        const t = B.start(lines.left()).s(prefix).val(b, at, n, !!wide).done();
+        if (t === null || !lines.add(t)) res.full = true;
+      };
       const attrs = () => {
         const n = rd32();
         if (n > b.length - p) throw SHORT;
         for (let i = 0; i < n; i++) {
-          const nl = rd32(); need(nl); p += nl;
+          const nl = rd32(); need(nl);
+          decl('attribute ', p, nl);
+          p += nl;
           const fields = rd32();
           if (fields > b.length - p) throw SHORT;
           for (let k = 0; k < fields; k++) {
             const t = rd32();
             if (t >= base.length) throw new Damage('an attribute of an unknown type');
-            p = constant(t, base, p, b, null);
+            p = constant(t, base, p, b, (at, len, wide) => decl('  ', at, len, wide));
           }
         }
       };
@@ -776,7 +800,7 @@ const InnoInstaller = (() => {
         const exported = !!(t & 128);
         t &= 127;
         const info = { t, size: 0 };
-        if (t === BT.CLASS || t === BT.PROCPTR) { const n = rd32(); if (n > 255) throw new Damage('a type name over 255 bytes'); need(n); p += n; }
+        if (t === BT.CLASS || t === BT.PROCPTR) { const n = rd32(); if (n > 255) throw new Damage('a type name over 255 bytes'); need(n); decl('type ', p, n); p += n; }
         else if (t === BT.INTERFACE) { need(16); p += 16; }
         else if (t === BT.SET) { const n = rd32(); if (n > 256) throw new Damage('a set of more than 256 members'); info.size = (n + 7) >> 3; }
         else if (t === BT.STATICARRAY) { const e = rd32(); if (e >= base.length) throw new Damage('an array of an unknown type'); rd32(); rd32(); }
@@ -788,7 +812,7 @@ const InnoInstaller = (() => {
         } else if (![BT.U8, BT.S8, BT.U16, BT.S16, BT.U32, BT.S32, BT.SINGLE, BT.DOUBLE, BT.CURRENCY, BT.EXTENDED, BT.STRING, BT.POINTER, BT.PCHAR, BT.VARIANT, BT.CHAR, BT.USTRING, BT.WSTRING, BT.WCHAR, BT.S64, BT.U64].includes(t)) {
           throw new Damage('a type of an unknown kind (' + t + ')');
         }
-        if (exported) { const n = rd32(); if (n > 0x7FFFFFFF || n > b.length - p) throw SHORT; need(n); p += n; }
+        if (exported) { const n = rd32(); if (n > 0x7FFFFFFF || n > b.length - p) throw SHORT; need(n); decl('type (exported) ', p, n); p += n; }
         base.push(info);
         if (build >= 21) attrs();
       }
@@ -813,9 +837,11 @@ const InnoInstaller = (() => {
               const cc = z2 + 1 < e ? b[z2 + 1] : null;
               pr.cc = ['register', 'pascal', 'cdecl', 'stdcall', 'safecall'][cc] || null;
               pr.delay = !!(z2 + 2 < e && b[z2 + 2]);
-            } else if (!n) {
-              let z = p; const e = p + Math.min(m, 256); while (z < e && b[z] !== 0) z++;
-              if (z > p) pr.name = [p, z - p];
+              // Past its calling convention and two flags: listed as it is.
+              if (e > z2 + 4) pr.rest = [z2 + 4, e - z2 - 4];
+            } else {
+              if (!n) { let z = p; const e = p + Math.min(m, 256); while (z < e && b[z] !== 0) z++; if (z > p) pr.name = [p, z - p]; }
+              if (m) pr.rest = [p, m];
             }
             p += m;
           }
@@ -826,7 +852,7 @@ const InnoInstaller = (() => {
           const pr = { ext: false, at, len, name: null };
           if (flags & 2) {
             const n = rd32(); need(n); pr.name = [p, n]; p += n;
-            const m = rd32(); need(m); p += m;
+            const m = rd32(); need(m); if (m) pr.rest = [p, m]; p += m;
           }
           procs.push(pr);
         }
@@ -835,7 +861,7 @@ const InnoInstaller = (() => {
       for (let i = 0; i < nVars; i++) {
         const t = rd32(), f = rd8();
         if (t >= nTypes) throw new Damage('a variable of an unknown type');
-        if (f & 1) { const n = rd32(); need(n); p += n; }
+        if (f & 1) { const n = rd32(); need(n); decl('var ', p, n); p += n; }
       }
       res.vars = nVars;
       res.main = main;
@@ -889,10 +915,13 @@ const InnoInstaller = (() => {
       }
     }
     const line = () => { const s = B.done(); if (s === null || !lines.add(s)) throw FULL; };
+    const declFull = res.full;
+    res.full = false;
     const seen = new Set();
     const maxStr = o.maxStrings || 4096;
     let insns = 0, cur = -1, q2 = 0, insn = 0, end = 0;
     try {
+      if (declFull) throw FULL;
       for (let i = 0; i < procs.length; i++) {
         const pr = procs[i];
         if (!pr.ext) continue;
@@ -900,6 +929,7 @@ const InnoInstaller = (() => {
         label(pr, i);
         if (pr.cc) B.s(' ' + pr.cc);
         if (pr.delay) B.s(' delayload');
+        if (pr.rest) B.s(' declared ').val(b, pr.rest[0], pr.rest[1], false);
         B.s(';');
         line();
       }
@@ -910,7 +940,9 @@ const InnoInstaller = (() => {
         if (!lines.add('')) throw FULL;
         B.start(lines.left()).s('function ');
         label(pr, i);
-        B.s((pr.name ? ' (exported)' : '') + '; // ' + fmt(pr.len) + ' bytes of code at byte ' + fmt(pr.at) + ' of the script');
+        B.s(pr.name ? ' (exported)' : '');
+        if (pr.rest) B.s(' declared ').val(b, pr.rest[0], pr.rest[1], false);
+        B.s('; // ' + fmt(pr.len) + ' bytes of code at byte ' + fmt(pr.at) + ' of the script');
         line();
         // A string constant: its line, whole; for the facts, once, cut.
         const str = (at, n, wide) => {
@@ -1549,13 +1581,27 @@ const InnoInstaller = (() => {
         x.kept++;
       }
     };
+    // Below this a kind keeps no more lines: its entries are counted.
+    const LEAST = 32;
+    const spent = (K) => !!S[K.key] && S[K.key].lines.left() < LEAST;
+    const lose = (x, i) => {
+      x.lost++;
+      if (x.lostAt.length < 3) x.lostAt.push(i + 1);
+      if (x.rows.length < FACT_ROWS) x.rows.push({ _notKept: true });
+    };
     const entry = (K, row, i) => {
       const x = sec(K.key);
       x.n++;
+      if (!row) { lose(x, i); return; }
+      // What its values hold, at least: past what the kind has left, the
+      // line is not made.
+      let raw = 0;
+      for (const k in row.s) raw += wide ? row.s[k][1] >> 1 : row.s[k][1];
+      const left = x.lines.left();
+      if (raw > left) { lose(x, i); return; }
       const isFile = K.rec === 'FileEntry';
       const stored = isFile && !row.uninst && row.loc >= 0;
       if (isFile && !stored) noData++;
-      const left = x.lines.left();
       B.start(left);
       entryLine(B, K, row, d1, wide);
       const s = B.done();
@@ -1567,12 +1613,7 @@ const InnoInstaller = (() => {
         if (fileRows.length < maxEntries) { name = cutText(d1, row.s.DestName || row.s.SourceFilename, wide, PATH_CHARS) || 'file'; cost += name.length; }
         else filesCut = true;
       }
-      if (cost > left) {
-        x.lost++;
-        if (x.lostAt.length < 3) x.lostAt.push(i + 1);
-        if (x.rows.length < FACT_ROWS) x.rows.push({ _notKept: true });
-        return;
-      }
+      if (cost > left) { lose(x, i); return; }
       x.lines.add(s);
       x.lines.charge(cost - s.length - 1);
       if (fr) x.rows.push(fr);
@@ -1580,7 +1621,7 @@ const InnoInstaller = (() => {
       x.kept++;
     };
     try {
-      setup = walkSetup(d1, chosen, { deadline: dl, head, entry });
+      setup = walkSetup(d1, chosen, { deadline: dl, head, entry, spent });
     } catch (e) {
       if (e === LATE) {
         const why = 'reading it took longer than the ' + fmt(lim('INNO_SETUP_MS', 5000)) + ' ms Loupe gives it';
