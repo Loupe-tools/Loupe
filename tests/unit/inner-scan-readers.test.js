@@ -142,7 +142,9 @@ test('an e-mail of 1,200 links inside a ZIP: its node is the one it gets opened 
 });
 
 
-test('a file left at any point of its scan and come back to ends as undisturbed: copies kept, or let go and scanned again', { timeout: 900000 }, async () => {
+// The page's scan, in the build's analysis thread
+// (tests/helpers/scan-stops-thread.js): `ask(req)` → its reply.
+async function stopsThread(fn) {
   const wt = require('node:worker_threads');
   const { port1, port2 } = new wt.MessageChannel();
   const w = new wt.Worker(path.join(REPO, 'tests', 'helpers', 'scan-stops-thread.js'), {
@@ -159,8 +161,19 @@ test('a file left at any point of its scan and come back to ends as undisturbed:
     const waits = new Map();
     port1.on('message', m => { const r = waits.get(m.id); waits.delete(m.id); r(m); });
     const ask = (req) => new Promise(r => { req.id = ++n; waits.set(req.id, r); port1.postMessage(req); });
-    const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
-    const vbs = fs.readFileSync(path.join(REPO, 'examples', 'windows-scripts', 'example.vbs'));
+    return await fn(ask);
+  } finally {
+    await w.terminate();
+  }
+}
+const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.length);
+const VBS = () => fs.readFileSync(path.join(REPO, 'examples', 'windows-scripts', 'example.vbs'));
+// A file to drill into and come back from: a load of its own.
+const OTHER = () => ab(Z.zip([['x.zip', Z.zip([['x1.txt', 'x\n']])], ['y.txt', 'y\n']]));
+
+test('a file left at any point of its scan and come back to ends as undisturbed: copies kept, or let go and scanned again', { timeout: 900000 }, async () => {
+  await stopsThread(async (ask) => {
+    const vbs = VBS();
     // A ZIP holding a ZIP that holds a ZIP with the script, a ZIP with a
     // member declaring more than the per-file cap, and a cabinet (its
     // reader keeps a folder's decoder between members).
@@ -172,12 +185,13 @@ test('a file left at any point of its scan and come back to ends as undisturbed:
     const D = C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(Buffer.concat([d1, vbs]), 32768) }],
       files: [{ name: 'd1.txt', size: d1.length, uoff: 0, folder: 0 }, { name: 'd2.vbs', size: vbs.length, uoff: d1.length, folder: 0 }] });
     const root = ab(Z.zip([['A.zip', A], ['C.zip', Cz], ['D.cab', D], ['e.txt', 'notes e\n']]));
-    const other = ab(Z.zip([['x.zip', Z.zip([['x1.txt', 'x\n']])], ['y.txt', 'y\n']]));
+    const other = OTHER();
     const ref = await ask({ name: 'root.zip', bytes: root, other });
     assert.ok(ref.ok, ref.error);
     assert.equal(ref.state, 'done');
     assert.equal(JSON.parse(ref.root).severity, 'critical');
     assert.ok(ref.gates > 10 && ref.analyses > 8, ref.gates + ' gates, ' + ref.analyses + ' analyses');
+    assert.ok(ref.budgets.bytes > 0, JSON.stringify(ref.budgets));
     let again = 0;
     let letGo = 0;
     for (const room of [Infinity, 0]) {
@@ -195,6 +209,9 @@ test('a file left at any point of its scan and come back to ends as undisturbed:
             assert.ok(r.keptOk, at + ': the stopped scans kept more than the room');
             assert.equal(r.root, ref.root, at);
             assert.deepEqual(r.spent, ref.spent, at);
+            // The load's budgets: a file whose turn a stop cut short, read
+            // again, is charged once; so is a scan that started again.
+            assert.deepEqual(r.budgets, ref.budgets, at);
             if (room === Infinity) assert.equal(r.again, 0, at);
             if (room === 0 && r.waiting > 0) { assert.ok(r.letGo, at); letGo++; }
             again += r.again;
@@ -204,7 +221,58 @@ test('a file left at any point of its scan and come back to ends as undisturbed:
     }
     // Some stops had copies waiting, and those scans started again.
     assert.ok(letGo >= 4 && again >= letGo, letGo + ' let go, ' + again + ' started again');
-  } finally {
-    await w.terminate();
-  }
+  });
+});
+
+test('a scan started again twice and three times ends as undisturbed, and leaves the load\'s budgets where an undisturbed scan does: ZIP, cabinet and 7z', { timeout: 900000 }, async () => {
+  // Each time the opened file is left, its scan has more copies waiting
+  // than the room for stopped scans (none), lets them go, and starts again
+  // when it is come back to: its files are read out of the opened file
+  // again, and what the run thrown away charged to the load's budgets
+  // (the archive budget's bytes and entries; the decode budget and its
+  // clock, which the cabinet's and the 7z's reads charge) is given back
+  // first. Without that, each restart charges the reads once more.
+  const S = require('../helpers/sevenz-craft.js');
+  await stopsThread(async (ask) => {
+    const vbs = VBS();
+    const B = Z.zip([['b1.vbs', vbs], ['b2.txt', 'notes b\n']]);
+    const A = Z.zip([['a1.txt', 'notes a\n'], ['B.zip', B]]);
+    const parts = [['A.zip', A], ['e.txt', Buffer.from('notes e\n')], ['f.dat', Buffer.alloc(200000, 0x20)]];
+    const all = Buffer.concat(parts.map(p => p[1]));
+    let at = 0;
+    const cab = C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(all, 32768) }],
+      files: parts.map(([name, d]) => { const e = { name, size: d.length, uoff: at, folder: 0 }; at += d.length; return e; }) });
+    const sz = S.folderArc([{
+      coders: [{ id: '21', props: new Uint8Array([16]), nIn: 1, nOut: 1 }], packed: [0], unpackSizes: [all.length],
+      packs: [S.lzma2Stored(new Uint8Array(all), 4096)], streams: parts.map(p => p[1].length), crcs: parts.map(p => S.crc32(p[1])),
+    }], parts.map(([name]) => ({ name })));
+    const roots = [['root.zip', ab(Z.zip(parts))], ['root.cab', ab(cab)], ['root.7z', ab(Buffer.from(sz))]];
+    const other = OTHER();
+    let restarted = 0;
+    for (const [name, bytes] of roots) {
+      const ref = await ask({ name, bytes, other });
+      assert.ok(ref.ok, ref.error);
+      assert.equal(JSON.parse(ref.root).severity, 'critical', name);
+      // What the reads charge: a ZIP's members the archive budget, a
+      // cabinet's the decode budget, a 7z's both.
+      if (name !== 'root.cab') assert.ok(ref.budgets.bytes > 200000, name + ' ' + JSON.stringify(ref.budgets));
+      if (name !== 'root.zip') assert.ok(ref.budgets.decoded > 200000, name + ' ' + JSON.stringify(ref.budgets));
+      for (const times of [2, 3]) {
+        for (const [kind, count] of [['gate', ref.gates], ['analysis', ref.analyses]]) {
+          for (let k = 1; k <= count; k++) {
+            const where = `${name}: ${kind} ${k}, ${times} times`;
+            const r = await ask({ name, bytes, other, plan: { kind, k, times, how: 'back-at-once', room: 0 } });
+            assert.ok(r.ok, where + ': ' + r.error);
+            assert.equal(r.state, 'done', where);
+            assert.equal(r.root, ref.root, where);
+            assert.deepEqual(r.spent, ref.spent, where);
+            assert.deepEqual(r.budgets, ref.budgets, where);
+            if (r.again >= times) restarted++;
+          }
+        }
+      }
+    }
+    // Scans that started again as many times as they were left.
+    assert.ok(restarted >= 6, restarted + ' started again each time they were left');
+  });
 });

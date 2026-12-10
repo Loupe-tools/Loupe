@@ -386,7 +386,7 @@ const InnerFiles = {
         const ep = budget.epoch || 0;
         let r = rows.get(budget);
         if (!r || r.epoch !== ep) { r = { epoch: ep, d: {} }; rows.set(budget, r); }
-        for (const k of KEYS) if (d[k] > 0) r.d[k] = (r.d[k] || 0) + d[k];
+        for (const k of KEYS) if (Number.isFinite(d[k]) && d[k] > 0) r.d[k] = (r.d[k] || 0) + d[k];
       },
       mark() {
         const m = new Map();

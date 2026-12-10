@@ -12,17 +12,25 @@
 //
 //   { id, name, bytes, other, plan }  → { id, ok, root, again, kept, … }
 //
-// It analyses `name` as `App._analyseFile` does, shows it as the page
-// shows a file (`findings`, the nav stack, the hidden workspace views)
-// and runs its scan with `_innerScanKick`. `plan` (none: undisturbed) says
-// where it is left: `{ kind: 'gate', k }` at the k-th gate of its scan,
+// It analyses `name` as the page loads a file: its readers charge the
+// load's budgets (`_archiveBudget`, `_decodeBudget`), which outlive its
+// scan as the page's do. It shows it as the page shows a file
+// (`findings`, the nav stack, the hidden workspace views) and runs its
+// scan with `_innerScanKick`. `plan` (none: undisturbed) says where it is
+// left: `{ kind: 'gate', k }` at the k-th gate of a run of its scan,
 // `{ kind: 'analysis', k }` in the middle of the k-th file's analysis
-// (which then takes 40 ms more to return); `how`: 'back-at-once' (a
-// drill-down into `other`, and Back at once), 'back' (Back on a later
-// turn), 'workspace' (`other` opened in a view of its own, then this one
-// shown again); `room`: the room for stopped scans' copies. Replies with
-// the root's report node once the scan is done, how many gates and
-// analyses its scan had, and whether it started again.
+// (which then takes 40 ms more to return); `times` (default 1): left that
+// many times, at the k-th of each run (a run started again counts from
+// one: so a scan that lets its copies go each time starts again `times`
+// times); `how`: 'back-at-once' (a drill-down into `other`, and Back at
+// once), 'back' (Back on a later turn), 'workspace' (`other` opened in a
+// view of its own, then this one shown again: once only); `room`: the
+// room for stopped scans' copies. `other` is a load of its own: its
+// scan's reads charge its budgets, not these. Replies with the root's
+// report node once the scan is done, how many gates and analyses its scan
+// had, how many times it started again, and where the load's budgets
+// ended (`budgets`: the archive budget's entries and bytes, the decode
+// budget's bytes and the units of its clock).
 // ════════════════════════════════════════════════════════════════════════════
 
 const wt = require('node:worker_threads');
@@ -34,13 +42,14 @@ const g = globalThis;
 const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 const later = (ms) => new Promise(r => setTimeout(r, ms));
 
-// A file as `_analyseFile` analyses it, before its scan.
-async function analysed(ctx, name, bytes) {
-  const { InnerScan, ArchiveBudget, CodecBudget } = g;
+// A file as `_analyseFile` analyses it, before its scan: its readers
+// charge `load` ({ archive, decode }), the budgets of its load.
+async function analysed(ctx, name, bytes, load) {
+  const { InnerScan } = g;
   const buffer = bytes.slice(0);
   const scan = {
     findings: null, stopped: false, t0: now(),
-    budget: new ArchiveBudget(), decodeBudget: new CodecBudget(), rules: null, lastSig: null, lastSidebar: 0,
+    budget: load.archive, decodeBudget: load.decode, rules: null, lastSig: null, lastSidebar: 0,
   };
   const res = await ctx._innerAnalyze(scan, InnerScan.fileLike(name, buffer), buffer, Object.assign(InnerScan.limits(), { textBytes: Infinity }));
   const f = res.findings;
@@ -73,19 +82,30 @@ async function run(req) {
   ctx._archiveBudget = new g.ArchiveBudget();
   ctx._decodeBudget = new g.CodecBudget();
   ctx._renderSidebar = () => {};
-  const out = { gates: 0, analyses: 0, again: 0, left: false, keptOk: true, letGo: null };
+  const out = { gates: 0, analyses: 0, again: 0, left: false, leaves: 0, keptOk: true, letGo: null };
   const again = ctx._innerScanAgain;
   ctx._innerScanAgain = function (f) { if (f && f.inner && f.inner._restart) out.again++; return again.call(this, f); };
 
-  const top = await analysed(ctx, req.name, req.bytes);
+  const page = { archive: ctx._archiveBudget, decode: ctx._decodeBudget };
+  const top = await analysed(ctx, req.name, req.bytes, page);
   const f = top.f;
-  const other = req.other ? await analysed(ctx, 'other.zip', req.other) : null;
+  const other = req.other ? await analysed(ctx, 'other.zip', req.other, { archive: new g.ArchiveBudget(), decode: new g.CodecBudget() }) : null;
   const show = (x, buf) => { ctx.findings = x; ctx.currentResult = { buffer: buf }; ctx._innerScanKick(); };
   const keptBytes = () => ctx._innerStoppedList().reduce((n, e) => n + InnerScan.waitOf(e.inner).bytes, 0);
   const room = plan && plan.room != null ? plan.room : Infinity;
   const back = () => { const fr = ctx._navStack.pop(); show(fr.findings, fr.currentResult.buffer); };
+  const times = plan && plan.times > 1 && plan.how !== 'workspace' ? plan.times : 1;
+  // The gates and analyses of each run of the scan (its state).
+  const counts = new WeakMap();
+  const count = (scan, key) => {
+    const st = InnerScan.top(scan);
+    let c = counts.get(st);
+    if (!c) counts.set(st, c = { gate: 0, analysis: 0 });
+    return ++c[key];
+  };
   const leave = () => {
-    if (out.left) return;
+    if (out.leaves >= times) return;
+    out.leaves++;
     out.left = true;
     const before = f.inner;
     const had = InnerScan.waitOf(before).bytes;
@@ -108,7 +128,7 @@ async function run(req) {
   ctx._innerScanGate = function (scan) {
     if (scan.findings === f && ctx.findings === f) {
       out.gates++;
-      if (plan && plan.kind === 'gate' && out.gates === plan.k) leave();
+      if (count(scan, 'gate') === (plan && plan.kind === 'gate' ? plan.k : -1)) leave();
     }
     return gate.call(this, scan);
   };
@@ -117,7 +137,7 @@ async function run(req) {
     const r = await route.call(this, scan, file, buffer);
     if (scan.findings === f && ctx.findings === f) {
       out.analyses++;
-      if (plan && plan.kind === 'analysis' && out.analyses === plan.k) { leave(); await later(40); }
+      if (count(scan, 'analysis') === (plan && plan.kind === 'analysis' ? plan.k : -1) && out.leaves < times) { leave(); await later(40); }
     }
     return r;
   };
@@ -138,6 +158,8 @@ async function run(req) {
   }
   out.state = f.inner.state;
   out.spent = { files: f.inner.spent.files, bytes: f.inner.spent.bytes };
+  const clk = page.decode.clock || {};
+  out.budgets = { entries: page.archive.entries, bytes: page.archive.bytes, decoded: page.decode.used, units: clk.units || 0 };
   out.root = JSON.stringify(LoupeReport.build({
     findings: f, name: req.name, size: top.buffer.byteLength,
     format: { id: top.res.dispatchId || null, tag: top.res.formatTag || null },

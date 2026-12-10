@@ -1,0 +1,323 @@
+'use strict';
+// ════════════════════════════════════════════════════════════════════════════
+// read-account.test.js — what a read of a container's member charged to the
+// load's budgets, counted for the contents scan (`InnerFiles.account`,
+// `InnerFiles.counted`, the budgets' lanes and `giveBack`), so that a scan
+// that starts again gives back what its thrown-away run charged
+// (src/app/app-inner-scan.js), exactly: no more, no less, and nothing
+// another read or load charged meanwhile.
+//
+// Every reader whose `read` charges a load budget: ZIP members (the
+// archive budget), 7z members (the archive budget, the decode budget and
+// its `again`), cabinet members (the decode budget and the clock it keeps)
+// and NSIS installers' files (the archive and the decode budget). Each is
+// read with an account while a stranger charges the same budgets in the
+// middle of the read; what the account holds is what the same read charges
+// alone, and given back, the budgets hold the stranger's charges only.
+// ════════════════════════════════════════════════════════════════════════════
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { loadModules } = require('../helpers/load-bundle.js');
+const P = require('../helpers/pe-builder.js');
+const S = require('../helpers/sevenz-craft.js');
+const C = require('../helpers/cab-builder.js');
+
+const FILES = [
+  'src/constants.js', 'src/hashes.js', 'src/mitre.js', 'src/trusted-cas.js', 'src/binary-reader.js',
+  'src/renderer-helpers.js', 'src/binary-class.js', 'src/capabilities.js', 'src/binary-overlay.js',
+  'src/binary-strings.js', 'src/binary-exports.js', 'src/renderers/x509-renderer.js', 'src/util/bytes.js',
+  'src/archive-budget.js', 'src/inner-files.js', 'src/archive-analysis.js', 'src/file-format.js', 'src/renderer-registry.js',
+  'src/renderers/go-binary.js', 'vendor/pako.min.js', 'vendor/jszip.min.js', 'src/decompressor.js', 'src/util/cipher.js',
+  'src/renderers/python-marshal.js', 'src/renderers/python-packed.js', 'src/renderers/autoit-script.js',
+  'src/renderers/dotnet-metadata.js', 'src/renderers/dotnet-resources.js', 'src/renderers/dotnet-assembly.js',
+  'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/bzip2.js',
+  'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js',
+  'src/renderers/sevenz-sfx.js', 'src/renderers/nsis-installer.js', 'src/exe-wrappers.js', 'src/exe-contents.js',
+  'src/renderers/pe-renderer.js', 'src/report-facts.js', 'src/verdict.js', 'src/renderers/cab-renderer.js',
+];
+const ctx = loadModules(FILES, {
+  expose: ['PeRenderer', 'SevenZRenderer', 'CabRenderer', 'ArchiveBudget', 'CodecBudget', 'InnerFiles', 'JSZip', 'PARSER_LIMITS'],
+});
+const { ArchiveBudget, CodecBudget, InnerFiles, JSZip } = ctx;
+
+const ab = (b) => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+const bytesOf = (n, seed) => { const b = new Uint8Array(n); let x = seed || 1; for (let i = 0; i < n; i++) { x = (x * 1103515245 + 12345) >>> 0; b[i] = 0x61 + ((x >>> 16) % 26); } return b; };
+
+// The page's budgets, for a listing (readers take them off `window.app`).
+async function listed(fn) {
+  const app = { _archiveBudget: new ArchiveBudget(), _decodeBudget: new CodecBudget() };
+  ctx.window.app = app;
+  try { return { f: await fn(), archive: app._archiveBudget, decode: app._decodeBudget }; } finally { delete ctx.window.app; }
+}
+const state = (L) => ({ entries: L.archive.entries, bytes: L.archive.bytes, used: L.decode.used, again: L.decode.again, units: (L.decode.clock || {}).units || 0 });
+const minus = (a, b) => Object.fromEntries(Object.keys(a).map(k => [k, a[k] - b[k]]));
+
+// A stranger (another read, another load) charges the load's budgets in
+// the middle of a read: once, the first time anything is charged through
+// a lane of them, so it lands while the read is under way.
+function stranger(L, archiveBytes, decodeBytes) {
+  const decoded = ArchiveBudget.prototype.decoded, charge = CodecBudget.prototype.charge;
+  let a = false, d = false;
+  ArchiveBudget.prototype.decoded = function (n) {
+    if (!a && this.parent === L.archive) { a = true; decoded.call(L.archive, archiveBytes); }
+    return decoded.call(this, n);
+  };
+  CodecBudget.prototype.charge = function (n) {
+    if (!d && this.parent === L.decode) { d = true; charge.call(L.decode, decodeBytes); }
+    return charge.call(this, n);
+  };
+  return {
+    landed: () => ({ archive: a, decode: d }),
+    done() { ArchiveBudget.prototype.decoded = decoded; CodecBudget.prototype.charge = charge; },
+  };
+}
+
+// ── The account ─────────────────────────────────────────────────────────
+
+test('account: what was added since a mark is given back, and the mark held again; all of it without one', () => {
+  const a = new ArchiveBudget(), d = new CodecBudget();
+  const acct = InnerFiles.account();
+  a.decoded(100); acct.add(a, { bytes: 100 });
+  d.charge(40); acct.add(d, { used: 40 });
+  const m = acct.mark();
+  a.decoded(7); acct.add(a, { bytes: 7, entries: 0 });
+  d.charge(3); acct.add(d, { used: 3, again: 0 });
+  acct.giveBack(m);
+  assert.equal(a.bytes, 100);
+  assert.equal(d.used, 40);
+  assert.deepEqual({ ...acct.of(a) }, { bytes: 100 });
+  acct.giveBack();
+  assert.equal(a.bytes, 0);
+  assert.equal(d.used, 0);
+  assert.deepEqual({ ...acct.of(a) }, {});
+  // Given back once: nothing more.
+  a.decoded(5);
+  acct.giveBack();
+  assert.equal(a.bytes, 5);
+});
+
+test('account hostile: nothing below zero, no value that is not a positive number, nothing charged before a reset, nothing of a budget it skips', () => {
+  const a = new ArchiveBudget(), d = new CodecBudget(), own = new ArchiveBudget();
+  const acct = InnerFiles.account([own]);
+  for (const v of [NaN, -5, -Infinity, undefined, null, '7', {}]) acct.add(a, { bytes: v, entries: v });
+  assert.deepEqual({ ...acct.of(a) }, {});
+  // More than the budget holds (a value the budget never had): it stops at
+  // nothing.
+  a.decoded(10);
+  acct.add(a, { bytes: 1e12, entries: 3 });
+  acct.giveBack();
+  assert.equal(a.bytes, 0);
+  assert.equal(a.entries, 0);
+  // Charged, then the budget is reset (a new file opened): the charge is
+  // not given back after the reset.
+  d.charge(50); acct.add(d, { used: 50, units: 9 });
+  d.reset();
+  d.charge(20);
+  acct.giveBack();
+  assert.equal(d.used, 20);
+  // A mark taken before a reset does not reach past it either.
+  a.decoded(30); acct.add(a, { bytes: 30 });
+  const m = acct.mark();
+  a.reset(); a.decoded(8); acct.add(a, { bytes: 8 });
+  acct.giveBack(m);
+  assert.equal(a.bytes, 0);
+  // A budget it skips is never counted.
+  own.decoded(9); acct.add(own, { bytes: 9 });
+  acct.giveBack();
+  assert.equal(own.bytes, 9);
+});
+
+test('lanes: a lane stops where its budget does and says what it says; it counts what went through it', () => {
+  const a = new ArchiveBudget();
+  const la = a.lane();
+  a.decoded(ArchiveBudget._byteCap() - 10);
+  assert.equal(la.bytesLeft, 10);
+  assert.equal(la.decoded(4), true);
+  assert.equal(la.decoded(7), false);
+  assert.equal(la.bytes, 11);
+  assert.equal(a.bytesLeft, 0);
+  assert.equal(la.decodedReason, a.decodedReason);
+  assert.ok(la.decodedReason);
+  const d = new CodecBudget(100);
+  const ld = d.lane();
+  assert.equal(ld.remaining, 100);
+  assert.equal(ld.charge(60), true);
+  assert.equal(ld.charge(60), false);
+  assert.equal(ld.used, 120);
+  assert.equal(d.used, 120);
+  assert.equal(ld.reason, d.reason);
+  // The clocks a reader keeps are the budget's: at the top of the chain.
+  assert.equal(ld.parent, d);
+  d.giveBack({ used: 1000, again: 5, ms: 3, units: 4 });
+  assert.equal(d.used, 0);
+});
+
+test('counted: a synchronous read counts its charges on the budget itself; one that throws counts what it charged too', () => {
+  const d = new CodecBudget();
+  const acct = InnerFiles.account();
+  const how = { account: acct };
+  d.charge(5);
+  assert.equal(InnerFiles.counted(how, [[d, d]], () => { d.charge(30); d.clock = { ms: 2, units: 30 }; return 'x'; }), 'x');
+  assert.throws(() => InnerFiles.counted(how, [[d, d]], () => { d.charge(1); throw new Error('stop'); }), /stop/);
+  assert.deepEqual({ ...acct.of(d) }, { used: 31, ms: 2, units: 30 });
+  // No account: the read runs as it is, nothing counted.
+  assert.equal(InnerFiles.counted({}, [[d, d]], () => 7), 7);
+  assert.equal(InnerFiles.counted(undefined, [[d, d]], () => 8), 8);
+});
+
+// ── ZIP ─────────────────────────────────────────────────────────────────
+
+test('ZIP: two members read at once, one with an account: it holds that member\'s bytes; given back, the budget holds the other\'s', async () => {
+  const zip = new JSZip();
+  zip.file('a.bin', bytesOf(700000, 3), { compression: 'DEFLATE' });
+  zip.file('b.bin', bytesOf(300000, 5), { compression: 'DEFLATE' });
+  const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
+  const L = await listed(() => InnerFiles.fromZip(loaded));
+  const [ea, eb] = L.f;
+  const before = state(L);
+  const acct = InnerFiles.account();
+  const [a, b] = await Promise.all([ea.read({ account: acct }), eb.read()]);
+  assert.equal(a.length, 700000);
+  assert.equal(b.length, 300000);
+  assert.equal(L.archive.bytes - before.bytes, 1000000);
+  assert.deepEqual({ ...acct.of(L.archive) }, { bytes: 700000 });
+  acct.giveBack();
+  assert.equal(L.archive.bytes - before.bytes, 300000);
+});
+
+test('ZIP: a member past the per-file cap, refused, is charged as before and counted so; one that declares more than the cap charges nothing', async () => {
+  const zip = new JSZip();
+  const cap = InnerFiles.maxBytes();
+  zip.file('big.bin', new Uint8Array(cap + 1024 * 1024), { compression: 'DEFLATE' });
+  const loaded = await JSZip.loadAsync(await zip.generateAsync({ type: 'uint8array' }));
+  const L = await listed(() => InnerFiles.fromZip(loaded));
+  const e = L.f[0];
+  assert.ok(e.overCap);
+  const acct = InnerFiles.account();
+  await assert.rejects(e.read({ account: acct, deadline: Date.now() + 5000 }), (x) => x.innerWhy === 'size');
+  assert.equal(L.archive.bytes, 0);
+  assert.deepEqual({ ...acct.of(L.archive) }, {});
+});
+
+// ── 7z ──────────────────────────────────────────────────────────────────
+
+function solid7z(datas) {
+  const all = S.cat(datas);
+  return S.folderArc([{
+    coders: [{ id: '21', props: new Uint8Array([16]), nIn: 1, nOut: 1 }], packed: [0], unpackSizes: [all.length],
+    packs: [S.lzma2Stored(all, 4096)], streams: datas.map(d => d.length), crcs: datas.map(d => S.crc32(d)),
+  }], datas.map((_, i) => ({ name: 'f' + i + '.txt' })));
+}
+
+test('7z: a read with an account, a stranger charging meanwhile: it holds what the read decoded and handed out, and given back, the budgets hold the stranger\'s charges', async () => {
+  const datas = [bytesOf(900000, 1), bytesOf(1200000, 2), bytesOf(500000, 3)];
+  const arc = solid7z(datas);
+  // The same read alone, for what it charges.
+  const alone = await listed(() => new ctx.SevenZRenderer().analyzeForSecurity(ab(arc), 'a.7z'));
+  const s0 = state(alone);
+  await alone.f._innerFiles[1].read();
+  const cost = minus(state(alone), s0);
+  assert.equal(cost.bytes, 1200000);
+  assert.equal(cost.used, 2100000);
+  const L = await listed(() => new ctx.SevenZRenderer().analyzeForSecurity(ab(arc), 'a.7z'));
+  const before = state(L);
+  const acct = InnerFiles.account();
+  const st = stranger(L, 11111, 22222);
+  try {
+    const got = await L.f._innerFiles[1].read({ account: acct });
+    assert.equal(got.length, 1200000);
+    assert.deepEqual(st.landed(), { archive: true, decode: true });
+  } finally { st.done(); }
+  assert.deepEqual({ ...acct.of(L.archive) }, { bytes: cost.bytes });
+  assert.deepEqual({ ...acct.of(L.decode) }, { used: cost.used });
+  acct.giveBack();
+  assert.deepEqual(minus(state(L), before), { entries: 0, bytes: 11111, used: 22222, again: 0, units: 0 });
+});
+
+test('7z: a folder started again for a read before its decoder\'s place is counted with what it decoded again, and given back', async () => {
+  const datas = [bytesOf(400000, 4), bytesOf(400000, 5), bytesOf(400000, 6)];
+  const L = await listed(() => new ctx.SevenZRenderer().analyzeForSecurity(ab(solid7z(datas)), 'a.7z'));
+  const [e0, , e2] = L.f._innerFiles;
+  const before = state(L);
+  const acct = InnerFiles.account();
+  await e2.read({ account: acct });
+  await e0.read({ account: acct });
+  assert.ok(L.decode.again > 0, 'decoded again: ' + L.decode.again);
+  assert.equal(acct.of(L.decode).again, L.decode.again);
+  assert.equal(acct.of(L.decode).used, L.decode.used - before.used);
+  acct.giveBack();
+  assert.deepEqual(state(L), before);
+});
+
+// ── Cabinet ─────────────────────────────────────────────────────────────
+
+test('cabinet: a read is counted on the decode budget and its clock, exactly; given back, both are where they were', async () => {
+  const a = bytesOf(300000, 7), b = bytesOf(200000, 8);
+  const cab = C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(Buffer.concat([a, b]), 32768) }],
+    files: [{ name: 'a.txt', size: a.length, uoff: 0, folder: 0 }, { name: 'b.txt', size: b.length, uoff: a.length, folder: 0 }] });
+  const L = await listed(() => new ctx.CabRenderer().analyzeForSecurity(ab(cab), 'a.cab'));
+  const before = state(L);
+  const acct = InnerFiles.account();
+  const got = await L.f._innerFiles[1].read({ account: acct });
+  assert.equal(got.length, b.length);
+  const spent = minus(state(L), before);
+  assert.ok(spent.used > 500000 && spent.units > 0, JSON.stringify(spent));
+  const held = acct.of(L.decode);
+  assert.equal(held.used, spent.used);
+  assert.equal(held.units, spent.units);
+  // A read made without an account (the view's) is not counted.
+  await L.f._innerFiles[0].read();
+  const other = minus(state(L), before);
+  acct.giveBack();
+  assert.deepEqual(minus(state(L), before), minus(other, spent));
+});
+
+// ── NSIS ────────────────────────────────────────────────────────────────
+
+test('NSIS: files read with an account out of a solid stream, a stranger charging meanwhile: the account holds what they charged, and given back, the budgets hold the stranger\'s', async () => {
+  const DIR = path.join(__dirname, '..', 'fixtures', 'nsis');
+  const pay = fs.readFileSync(path.join(DIR, 'lzma-solid-unicode.payload'));
+  const stub = { imports: { 'KERNEL32.dll': ['CreateFileW', 'MoveFileExW', 'GetModuleHandleA'] } };
+  const prog = P.pe({ overlay: pay, ...stub });
+  const files = (f) => (f._innerFiles || []).filter(e => e.source === 'nsis' && !e.nsisScript);
+  // The same reads alone, for what they charge.
+  const alone = await listed(() => new ctx.PeRenderer().analyzeForSecurity(ab(prog.bytes), 'setup.exe'));
+  const s0 = state(alone);
+  for (const e of files(alone.f).slice(0, 3)) await e.read();
+  const cost = minus(state(alone), s0);
+  assert.ok(cost.bytes > 0 && cost.used > 0, JSON.stringify(cost));
+  const L = await listed(() => new ctx.PeRenderer().analyzeForSecurity(ab(prog.bytes), 'setup.exe'));
+  const before = state(L);
+  const acct = InnerFiles.account();
+  const st = stranger(L, 333, 4444);
+  try {
+    for (const e of files(L.f).slice(0, 3)) await e.read({ account: acct });
+    assert.deepEqual(st.landed(), { archive: true, decode: true });
+  } finally { st.done(); }
+  assert.deepEqual({ ...acct.of(L.archive) }, { bytes: cost.bytes });
+  assert.equal(acct.of(L.decode).used, cost.used);
+  acct.giveBack();
+  assert.deepEqual(minus(state(L), before), { entries: 0, bytes: 333, used: 4444, again: 0, units: 0 });
+});
+
+test('a budget reset while a read is under way: that read counts nothing of it, and nothing is given back past the reset', async () => {
+  const datas = [bytesOf(600000, 9), bytesOf(600000, 10)];
+  const L = await listed(() => new ctx.SevenZRenderer().analyzeForSecurity(ab(solid7z(datas)), 'a.7z'));
+  const acct = InnerFiles.account();
+  const charge = CodecBudget.prototype.charge;
+  let reset = false;
+  CodecBudget.prototype.charge = function (n) {
+    if (!reset && this.parent === L.decode) { reset = true; L.decode.reset(); L.archive.reset(); }
+    return charge.call(this, n);
+  };
+  try { await L.f._innerFiles[1].read({ account: acct }); } finally { CodecBudget.prototype.charge = charge; }
+  assert.ok(reset);
+  assert.deepEqual({ ...acct.of(L.decode) }, {});
+  assert.deepEqual({ ...acct.of(L.archive) }, {});
+  const after = state(L);
+  acct.giveBack();
+  assert.deepEqual(state(L), after);
+});
