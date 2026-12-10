@@ -92,12 +92,15 @@ class CodecBudget {
     // What a reader that sets time against work keeps across the reads
     // that draw on this budget (the cabinet reader's clock); reset with it.
     this.clock = null;
+    // What the NSIS reader's script walks have taken of the load's clock
+    // (src/renderers/nsis-installer.js, `scriptClock`); reset with it.
+    this.scripts = null;
     // Of `used`, what readers decoded a second time (a 7z folder started
     // over): a stop for this budget says it.
     this.again = 0;
   }
 
-  reset() { this.used = 0; this.clock = null; this.again = 0; }
+  reset() { this.used = 0; this.clock = null; this.scripts = null; this.again = 0; }
 
   // What it has spent, and that again: a file of the contents scan whose
   // analysis a stop cut short is analysed again, on resume, under what

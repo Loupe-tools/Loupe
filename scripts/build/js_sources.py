@@ -770,7 +770,12 @@ APP_JS_FILES = [
     # and pe / elf / macho, which call them. sevenz-sfx.js — a 7-Zip
     # self-extractor's archive and configuration block (needs
     # inner-files.js; SevenZRenderer at call time), run by exe-contents.js.
+    # nsis-installer.js — an NSIS installer's files, uninstaller and script
+    # (needs inner-files.js and src/codecs/; SevenZRenderer at call time),
+    # run by exe-contents.js; nsis-view.js — its script card in the PE view.
     'src/renderers/sevenz-sfx.js',
+    'src/renderers/nsis-installer.js',
+    'src/renderers/nsis-view.js',
     'src/exe-wrappers.js',
     'src/exe-contents.js',
     'src/renderers/exe-contents-view.js',

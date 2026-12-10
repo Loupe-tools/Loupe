@@ -9,6 +9,7 @@ A hostile program claims billions of items, unpacks to gigabytes, or puts decoys
 - What each reader shows: [Java archives and class files](../features/java.md), [.NET, Python, AutoIt and Go programs](../features/dotnet-python-autoit-go.md).
 - Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named.
 - The limits of the contents scan (`INNER_*`) are on [their page](scan-and-tool-limits.md#contents-scan), and the archive budget is on [Parser limits](parser-limits.md).
+- The payloads of NSIS installers and 7-Zip self-extractors are on [Archive and codec limits](archive-and-codec-limits.md#nsis-installers).
 
 ## What the readers keep to
 

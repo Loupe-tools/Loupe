@@ -25,20 +25,25 @@
 //      (PE), a Python program packed into it (python-packed.js), a
 //      compiled AutoIt script (autoit-script.js, PE), then, once the
 //      wrapper is identified, a 7-Zip self-extractor's archive and
-//      configuration block (renderers/sevenz-sfx.js). Each member they
-//      list gets `source` ('dotnet', 'python', 'autoit', 'sevenz'); the
-//      archive's files come after every other member, in archive order,
-//      and are capped by the archive's own caps, not EXE_MAX_MEMBERS.
+//      configuration block (renderers/sevenz-sfx.js) and an NSIS
+//      installer's files, uninstaller and script (renderers/
+//      nsis-installer.js). Each member they list gets `source` ('dotnet',
+//      'python', 'autoit', 'sevenz', 'nsis'); the archive's or
+//      installer's files come after every other member, in the order
+//      their data lies, and are capped by their reader's own caps, not
+//      EXE_MAX_MEMBERS.
 //   2. What no reader read: resource leaves (PE), the bytes past the image
 //      and the bytes inside it that no header, section, segment or table
 //      covers (`source` 'resource', 'overlay', 'slice'). A reader claims
 //      the bytes it read (each member, its table, its trailer), not the
 //      region its header describes: what lies between is listed here.
-//      A self-extractor's claims are taken out all together or not at
-//      all (`sfxFits`): only when the piece its archive starts in begins
-//      with its start header or its block, and the rest of the listing is
-//      the same without them. Otherwise the listing is what it is without
-//      the reader, and the reader's files are listed beside it.
+//      A wrapper reader's claims (a self-extractor's, an installer's) are
+//      taken out all together or not at all (`fits`), one reader after
+//      the other: only when the piece its payload starts in begins with
+//      its first structure (a start header, a firstheader, a block), and
+//      the rest of the listing is the same without them. Otherwise the
+//      listing is what it is without the reader, and the reader's files
+//      are listed beside it.
 //      An archive ZIP readers read (`host.claims` with a path) was listed
 //      by the load as a file inside: it is counted and listed (`source`
 //      'zip'), not said as bytes nobody listed.
@@ -124,8 +129,8 @@
 //
 // No DOM. Depends on constants.js, inner-files.js, binary-overlay.js; uses
 // renderer-registry.js, file-format.js, dotnet-assembly.js,
-// python-packed.js, autoit-script.js, sevenz-sfx.js and seven7-renderer.js
-// when they are loaded.
+// python-packed.js, autoit-script.js, sevenz-sfx.js, nsis-installer.js and
+// seven7-renderer.js when they are loaded.
 // ════════════════════════════════════════════════════════════════════════════
 
 const ExeContents = (() => {
@@ -135,7 +140,7 @@ const ExeContents = (() => {
   // Where a member came from, as its row and the facts say.
   const SOURCE_LABEL = Object.freeze({
     resource: 'resources', overlay: 'bytes outside the image', slice: 'other architectures', dotnet: '.NET program',
-    python: 'Python program', autoit: 'compiled AutoIt script', sevenz: '7z self-extractor',
+    python: 'Python program', autoit: 'compiled AutoIt script', sevenz: '7z self-extractor', nsis: 'NSIS installer',
   });
   // Where an archive reader's files go in the order the contents scan
   // reaches what a program carries: after everything else (they can be
@@ -944,15 +949,17 @@ const ExeContents = (() => {
     return out;
   }
 
-  // Whether a self-extractor's claims may be taken out of the listing:
-  // `plain` is the listing without them, `cut` with them. The piece of
-  // `plain` the archive starts in (at `at`) must begin with bytes the
-  // reader lists (the start header at `at`, or the configuration block at
-  // `block`), so that what is read there without the reader is this
-  // archive, or the block's text; and every other member of `plain` must
-  // be in `cut` with the same bounds, and `cut` hold nothing else outside
-  // that piece. Members are compared by offset and size only.
-  function sfxFits(plain, cut, at, block) {
+  // Whether a wrapper reader's claims (a self-extractor's, an
+  // installer's) may be taken out of the listing: `plain` is the listing
+  // without them, `cut` with them. The piece of `plain` the payload starts
+  // in (at `at`) must begin with bytes the reader lists (its payload's
+  // first byte at `at`: a 7z start header, an NSIS firstheader; or a
+  // configuration block at `block`), so that what is read there without
+  // the reader is this payload, or the block's text; and every other
+  // member of `plain` must be in `cut` with the same bounds, and `cut`
+  // hold nothing else outside that piece. Members are compared by offset
+  // and size only.
+  function fits(plain, cut, at, block) {
     const end = (e) => e.offset + e.size;
     const piece = plain.find(e => e && !e.skip && e.offset <= at && at < end(e) && (e.offset === at || e.offset === block));
     if (!piece) return false;
@@ -995,7 +1002,7 @@ const ExeContents = (() => {
     return (r && Array.isArray(r.leaves)) ? r.leaves : [];
   }
 
-  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers', sevenz: 'the 7z self-extractor reader' });
+  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers', sevenz: 'the 7z self-extractor reader', nsis: 'the NSIS installer reader' });
 
   // ── Listing ─────────────────────────────────────────────────────────────
   // What no reader claimed, as members and facts. Pure: reads `bytes` and
@@ -1535,10 +1542,47 @@ const ExeContents = (() => {
       }
     }
 
+    // 1c. An NSIS installer (src/renderers/nsis-installer.js): the files
+    // its script installs, the uninstaller it writes, and the script as a
+    // listing (facts, and a text file inside it). A 7z archive stored in
+    // its payload too large for the contents scan is read in place, and
+    // its own rows said on the program, as the self-extractor's are.
+    let nsis = null;
+    const nsisHit = structural.find(x => x && x.kind === 'nsis');
+    if (nsisHit && nsisHit.payload && typeof NsisInstaller !== 'undefined') {
+      const rows0 = Array.isArray(findings.incomplete) ? findings.incomplete.length : 0;
+      try {
+        const app = (typeof window !== 'undefined' && window.app) || null;
+        nsis = NsisInstaller.read(bytes, nsisHit, {
+          findings,
+          archiveBudget: h.budget !== undefined ? h.budget : (app && app._archiveBudget) || null,
+          decodeBudget: (app && app._decodeBudget) || null,
+          pe: h.format === 'pe' ? (h.pe || null) : null,
+        });
+        const add = [];
+        if (nsis.script) add.push(nsis.script);
+        for (const e of nsis.members) { e.rank = ARCHIVE_MEMBER_RANK; add.push(e); }
+        for (const e of add) e.source = 'nsis';
+        if (add.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(add);
+        if (typeof SevenZRenderer !== 'undefined') for (const p of nsis.sevenZParsed || []) SevenZRenderer.assess(p, findings);
+        for (const x of nsis.incomplete) analysisIncomplete(findings, x.what, x.why, x.severity);
+        const rows = Array.isArray(findings.incomplete) ? findings.incomplete.slice(rows0).map(x => x.what) : [];
+        nsisHit.nsis = NsisInstaller.unpacked(nsis.info, rows);
+        nsisHit.facts = 'nsis';
+        if (!nsisHit.nsis) nsisHit.readerFailed = (nsis.incomplete[0] && nsis.incomplete[0].why) || 'its header block did not read';
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        nsisHit.readerFailed = (e && e.message) || 'unreadable';
+        nsis = null;
+        analysisIncomplete(findings, 'the NSIS installer was not read', e.message, 'medium');
+      }
+    }
+
     // 2. What no reader read.
     const contents = { counts: {}, listed: [], notListed: [], limits: [], total: 0 };
     findings.exeInfo = { wrappers: [], contents };
     if (sfx) findings.exeInfo.sfx7z = sfx.info;
+    if (nsis && nsis.info) findings.exeInfo.nsis = nsis.info;
     let mine = [];
     let archives = [];
     let claims = [];
@@ -1546,22 +1590,33 @@ const ExeContents = (() => {
       const base = readerClaims(findings, h, bytes.length).concat((h.claims || []).filter(c => c && c.end > c.start).map(c => ({ start: c.start, end: c.end, by: c.by || 'zip', label: c.label || 'an archive', path: c.path || null })));
       claims = joinClaims(base);
       let r = list(bytes, h, claims);
-      // What the self-extractor reader read (the block, the archive's
-      // headers and what its coders read) is taken out of the listing all
-      // together, or not at all (`sfxFits`). Not taken, the listing is
-      // what it is without the reader, and the archive's files and the
-      // block's text are listed beside it: their bytes may be analysed
-      // twice, but nothing the listing has without the reader is cut or
-      // dropped.
-      if (sfx && sfx.claims.length) {
-        const withSfx = joinClaims(base.concat(sfx.claims.map(c => ({ start: c.start, end: c.end, by: 'sevenz', label: c.label, path: null }))));
-        const r2 = list(bytes, h, withSfx);
-        if (sfxFits(r.members, r2.members, sfxHit.payload.offset, sfx.config ? sfx.config.at : -1)) {
+      // What a wrapper's reader read (the 7z self-extractor's block, its
+      // archive's headers and what its coders read; the NSIS installer's
+      // firstheader, header block and the data its files are read from)
+      // is taken out of the listing all together, or not at all (`fits`),
+      // one reader after the other. Not taken, the listing is what it is
+      // without that reader, and the reader's files are listed beside it:
+      // their bytes may be analysed twice, but nothing the listing has
+      // without the reader is cut or dropped.
+      const readers = [];
+      if (sfx && sfx.claims.length) readers.push({ by: 'sevenz', claims: sfx.claims, at: sfxHit.payload.offset, block: sfx.config ? sfx.config.at : -1, info: sfx.info, hit: sfxHit, key: 'sfx', what: 'no file it lists starts with the archive or its block' });
+      if (nsis && nsis.claims.length) readers.push({ by: 'nsis', claims: nsis.claims, at: nsisHit.payload.offset, block: -1, info: nsis.info, hit: nsisHit, key: 'nsis', what: 'no file it lists starts with the firstheader' });
+      let taken = base;
+      for (const x of readers) {
+        const withX = joinClaims(taken.concat(x.claims.map(c => ({ start: c.start, end: c.end, by: x.by, label: c.label, path: null }))));
+        const r2 = list(bytes, h, withX);
+        if (fits(r.members, r2.members, x.at, x.block)) {
           r = r2;
-          claims = withSfx;
+          claims = withX;
+          taken = taken.concat(x.claims.map(c => ({ start: c.start, end: c.end, by: x.by, label: c.label, path: null })));
+          // What it read, for the analyser that rates the bytes past the
+          // image (pe-renderer.js: an overlay is rated on what no reader
+          // read). Not part of the facts.
+          Object.defineProperty(x.info, 'taken', { value: union(x.claims.map(c => [c.start, c.end])), enumerable: false, configurable: true });
         } else {
-          sfx.info.apart = true;
-          if (sfxHit.sfx) sfxHit.sfx = Object.assign({}, sfxHit.sfx, { why: sfxHit.sfx.why + '; the program\'s listing is left as it is without this reader (no file it lists starts with the archive or its block, or taking out what this reader read would change another one), so some bytes may be analysed twice' });
+          x.info.apart = true;
+          const said = x.hit[x.key];
+          if (said) x.hit[x.key] = Object.assign({}, said, { why: said.why + '; the program\'s listing is left as it is without this reader (' + x.what + ', or taking out what this reader read would change another one), so some bytes may be analysed twice' });
         }
       }
       mine = r.members;
@@ -1585,11 +1640,12 @@ const ExeContents = (() => {
     }
     // Every file a program carries, whoever listed it: an archive among
     // them is rated by what its files do, not by their names. The files of
-    // the archive a self-extractor's stub unpacks are not what the program
-    // carries but what that archive holds (the archive is the one carried,
-    // and its own rows are rated so: SevenZRenderer.assess): an archive
-    // among them is rated as any archive is.
-    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e && e.source !== 'sevenz') e.carried = true;
+    // the archive a self-extractor's stub unpacks, and those an NSIS
+    // installer's script writes, are not what the program carries but what
+    // that payload holds (an archive is the one carried, and its own rows
+    // are rated so: SevenZRenderer.assess): an archive among them is rated
+    // as any archive is.
+    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e && e.source !== 'sevenz' && e.source !== 'nsis') e.carried = true;
 
     // 3. The caps. The archive budget: an entry for each member, and the
     // bytes the contents scan may read of it (none for one it skips).
@@ -1672,7 +1728,7 @@ const ExeContents = (() => {
   const READ_BY = Object.freeze({ sevenz: '7z', rar: 'RAR', zip: 'ZIP', cab: 'cabinet' });
   // Fact groups the readers write, by key: a wrapper they read points at
   // them.
-  const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info', sfx7z: '7-Zip self-extractor' });
+  const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info', sfx7z: '7-Zip self-extractor', nsis: 'NSIS installer' });
 
   // Whether each wrapper's payload was unpacked, and the rows for those
   // that were not. Returns the hits as `exeInfo.wrappers` keeps them. A
@@ -1715,6 +1771,30 @@ const ExeContents = (() => {
           x.info = [['Runs after unpacking', line]].concat(x.info).slice(0, 8);
         }
       }
+      // Read by the NSIS installer reader: what it unpacked, how the
+      // payload is compressed as it read it, and what the script runs.
+      if (x.payload && !x.unpacked && w.nsis) {
+        x.unpacked = w.nsis.unpacked;
+        x.why = w.nsis.why;
+        const n = findings && findings.exeInfo && findings.exeInfo.nsis;
+        if (n && n.method) x.payload.method = n.method + (n.solid ? ' (solid)' : ' (not solid)');
+        const ex = n && n.calls && n.calls.exec;
+        if (ex && ex.rows.length) {
+          const short = (t) => (t.length > 200 ? t.slice(0, 200) + '…' : t);
+          const line = ex.rows.slice(0, 4).map(r => r[0] + ' ' + short(r[1]) + (r[2] ? ' ' + short(r[2]) : '')).join('; ') + (ex.n > 4 ? '; and ' + (ex.n - 4) + ' more (see the facts)' : '');
+          x.info = [['Runs', line]].concat(x.info).slice(0, 8);
+        }
+      }
+      // An Electron app in a 7z archive the NSIS installer reader read in
+      // place: its files are files inside the program; app.asar among them
+      // is one file, whose own files Loupe does not list.
+      if (x.payload && w.kind === 'electron' && findings && findings.exeInfo && findings.exeInfo.nsis) {
+        const z = findings.exeInfo.nsis.inArchive;
+        if (z && z.offset === x.payload.offset) {
+          x.unpacked = 'partly';
+          x.why = 'its 7z archive is read in place by the NSIS installer reader, and its ' + fmt(z.listed) + ' files are files inside the program; app.asar is one file among them, whose own files Loupe does not list';
+        }
+      }
       if (x.payload && !x.unpacked) {
         // Read by another reader from its first byte (a ZIP the ZIP
         // readers read before the analyser ran).
@@ -1745,6 +1825,7 @@ const ExeContents = (() => {
           const big = x.payload.size > maxBytes;
           x.why = (w.family === 'packer' ? 'Loupe does not unpack ' + w.label.replace(/-(packed|protected) program$/, '')
             : w.sfxFailed ? 'the 7z self-extractor reader did not read its archive (' + w.sfxFailed + ')'
+              : w.readerFailed ? 'the NSIS installer reader did not read its payload (' + w.readerFailed + ')'
               : 'Loupe has no ' + w.label + ' reader yet')
             + (big && w.listedAs ? '; the archive is over the ' + fmt(maxBytes) + ' bytes the contents scan analyses of one file' : '');
         }

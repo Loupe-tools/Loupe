@@ -86,6 +86,8 @@ HELPER_FILES = {
     'exe-wrappers-view.js',# the wrapper card of the binary views
     'sevenz-members.js',   # a 7z archive's files out of their folders
     'sevenz-sfx.js',       # a 7-Zip self-extractor's archive and configuration block
+    'nsis-installer.js',   # an NSIS installer's files, uninstaller and script
+    'nsis-view.js',        # the NSIS cards of the PE view
 }
 
 # ── Regexes (each mirrors a build-time gate from scripts/build.py) ────────

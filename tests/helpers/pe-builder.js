@@ -15,7 +15,9 @@
 //       `overlay` bytes after the sections, `cert` the bytes the Certificate
 //       Table points at (appended after the overlay; `certAt` to point it
 //       elsewhere), `symbols` { count, strings } a COFF symbol table in the
-//       overlay (its first symbols named by the strings), `gap` bytes between the sections that none maps. Returns
+//       overlay (its first symbols named by the strings), `gap` bytes between the sections that none maps,
+//       `imports` { 'KERNEL32.dll': ['CreateFileW', …] } an import table and
+//       `text` bytes put after it in .text (both inside its 512 bytes). Returns
 //       { bytes, rsrcRva, rsrcOff, overlayAt, sectionHeaders } (where the
 //       first section header is; each is 40 bytes).
 //   winCert(body)   a WIN_CERTIFICATE (revision 2, PKCS#7) around `body`.
@@ -101,11 +103,33 @@ function winCert(body) {
   return b;
 }
 
-function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols, gap } = {}) {
+function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols, gap, imports, text: textData } = {}) {
   const textRva = SA;
   const rsrcRva = 2 * SA;
   const text = Buffer.alloc(FA);
   text[0] = 0xC3;
+  // The import table, in .text from byte 16: the descriptors, then each
+  // DLL's name table, address table, name and hint/name entries.
+  let impDir = null;
+  if (imports) {
+    const dlls = Object.keys(imports);
+    let o = 16 + 20 * (dlls.length + 1);
+    const put = (str) => { const at = o; text.write(str + '\0', at, 'latin1'); o += str.length + 1; o += o & 1; return at; };
+    dlls.forEach((dll, k) => {
+      const fns = imports[dll];
+      const ilt = o; o += 4 * (fns.length + 1);
+      const iat = o; o += 4 * (fns.length + 1);
+      const name = put(dll);
+      fns.forEach((fn, j) => { const hn = o; o += 2; put(fn); text.writeUInt32LE(textRva + hn, ilt + 4 * j); text.writeUInt32LE(textRva + hn, iat + 4 * j); });
+      const d = 16 + 20 * k;
+      text.writeUInt32LE(textRva + ilt, d);
+      text.writeUInt32LE(textRva + name, d + 12);
+      text.writeUInt32LE(textRva + iat, d + 16);
+    });
+    if (textData) { Buffer.from(textData).copy(text, o); o += textData.length; }
+    if (o > FA) throw new Error('imports do not fit .text');
+    impDir = [textRva + 16, 20 * (dlls.length + 1)];
+  } else if (textData) Buffer.from(textData).copy(text, 16);
   const rs = rsrcRaw ? rsrcRaw(rsrcRva) : rsrc ? rsrc(rsrcRva) : null;
   const nsec = rs ? 2 : 1;
   const hdrSize = FA;
@@ -168,6 +192,7 @@ function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols, gap } = {}) {
   b.writeUInt32LE(0x1000, opt + 84);
   b.writeUInt32LE(16, opt + 92);
   const dd = opt + 96;
+  if (impDir) { b.writeUInt32LE(impDir[0], dd + 8); b.writeUInt32LE(impDir[1], dd + 8 + 4); }
   if (rs) { b.writeUInt32LE(rsrcRva, dd + 2 * 8); b.writeUInt32LE(rs.length, dd + 2 * 8 + 4); }
   if (cert) {
     const at = certAt !== undefined ? certAt : imageEnd + sym.length + ov.length;
@@ -185,7 +210,7 @@ function pe({ rsrc, rsrcRaw, overlay, cert, certAt, symbols, gap } = {}) {
     b.writeUInt32LE(raw, o + 20);
     b.writeUInt32LE(chars, o + 36);
   };
-  section(0, '.text', textRva, 1, textOff, FA, 0x60000020);
+  section(0, '.text', textRva, imports || textData ? FA : 1, textOff, FA, 0x60000020);
   if (rs) section(1, '.rsrc', rsrcRva, rs.length, rsrcOff, rsrcRawSize, 0x40000040);
   text.copy(b, textOff);
   gapBytes.copy(b, textOff + FA);
