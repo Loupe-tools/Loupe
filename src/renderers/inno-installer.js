@@ -215,6 +215,8 @@ const InnoInstaller = (() => {
 
   // ── The setup data's blocks ────────────────────────────────────────────
   const SHORT = { short: true };
+  // Thrown out of a walk whose clock ran out.
+  const LATE = { late: true };
   class Damage extends Error {}
 
   // A compressed block (TCompressedBlockReader) at `at`: its header's CRC,
@@ -429,7 +431,7 @@ const InnoInstaller = (() => {
       const list = { n, rows: [] };
       out.kinds[K.key] = list;
       for (let i = 0; i < n; i++) {
-        if (++records % CLOCK_RECORDS === 0 && deadline && Date.now() > deadline) { out.timed = true; throw SHORT; }
+        if (++records % CLOCK_RECORDS === 0 && deadline && Date.now() > deadline) throw LATE;
         const r = readRecord(cur, R, want, keep, VALUE_CHARS);
         const row = { s: r.s };
         if (K.flags) row.flags = setNames(d, r.base, R, K.flags);
@@ -548,7 +550,6 @@ const InnoInstaller = (() => {
   // bytecode is walked once, front to back, for the calls it makes and the
   // string constants it holds; nothing follows a jump.
   const BT = { U8: 1, S8: 2, U16: 3, S16: 4, U32: 5, S32: 6, SINGLE: 7, DOUBLE: 8, EXTENDED: 9, STRING: 10, RECORD: 11, ARRAY: 12, POINTER: 13, PCHAR: 14, RESPTR: 15, VARIANT: 16, S64: 17, CHAR: 18, WSTRING: 19, WCHAR: 20, PROCPTR: 21, STATICARRAY: 22, SET: 23, CURRENCY: 24, CLASS: 25, INTERFACE: 26, NOTIFYVARIANT: 27, USTRING: 28, U64: 29 };
-  const LATE = { late: true };
   function ifps(code, opts) {
     const b = code;
     const o = opts || {};
@@ -659,7 +660,8 @@ const InnoInstaller = (() => {
       res.procs = procs;
       // The walk of each procedure's bytecode.
       const seen = new Map();
-      const strings = [];
+      const strings = res.strings;
+      for (const pr of procs) if (pr.ext) res.imports.push(pr);
       let strChars = 0, insns = 0;
       const maxStr = o.maxStrings || 4096;
       const strCap = o.stringChars || 1024 * 1024;
@@ -720,8 +722,6 @@ const InnoInstaller = (() => {
           pr.stopped = e === SHORT ? 'its code ends inside an instruction' : e.message;
         }
       }
-      res.strings = strings;
-      for (const pr of procs) if (pr.ext) res.imports.push(pr);
       res.ok = true;
     } catch (e) {
       if (e === LATE) { res.timed = true; res.ok = res.procs.length > 0; return res; }
@@ -1016,7 +1016,9 @@ const InnoInstaller = (() => {
       const parts = [];
       if (n > 0) parts.push(fmt(n) + ' bytes of decoded data past its last file');
       if (!err && ch.method !== 'stored') {
-        const left = ch.csize - endOf(s);
+        // A zlib stream ends with its four-byte Adler-32 after the deflate
+        // data.
+        const left = ch.csize - endOf(s) - (ch.method === 'zlib' ? 4 : 0);
         if (left > 0) parts.push(fmt(left) + ' bytes after the end of its compressed stream, inside the size its location gives');
       }
       if (parts.length) this.say('slack', where + ': ' + parts.join('; and '));
@@ -1104,7 +1106,6 @@ const InnoInstaller = (() => {
       if (pr.stopped) lines.add('  ; its listing stops here: ' + pr.stopped);
     }
     if (res.timed) lines.add('; the listing of the script stops here: the script walks of this load had their ' + fmt(lim('INNO_SCRIPT_MS', 2000)) + ' ms');
-    info.script = info.script || {};
   }
 
   // ── The reader ─────────────────────────────────────────────────────────
@@ -1181,7 +1182,7 @@ const InnoInstaller = (() => {
         if (!b2.error) lc = walkLocations(b2.data, lay, st.nums.NumFileLocationEntries || 0);
         return { st, lc, exact: st.left === 0 && (!lc || lc.left === 0) };
       } catch (e) {
-        if (e === SHORT || e instanceof Damage) return { error: e === SHORT ? 'its entries run past the end of its block' : e.message };
+        if (e === SHORT || e === LATE || e instanceof Damage) return { error: e === SHORT ? 'its entries run past the end of its block' : e === LATE ? 'out of time' : e.message };
         throw e;
       }
     };
@@ -1231,6 +1232,12 @@ const InnoInstaller = (() => {
     try {
       setup = walkSetup(b1.data, chosen, { keep, deadline: dl, head, line });
     } catch (e) {
+      if (e === LATE) {
+        const why = 'reading it took longer than the ' + fmt(lim('INNO_SETUP_MS', 5000)) + ' ms Loupe gives it';
+        info.stops.push('its setup data: ' + why);
+        out.incomplete.push({ what: 'the Inno Setup installer\'s setup data was not read', why, severity: 'info' });
+        return out;
+      }
       if (e !== SHORT && !(e instanceof Damage)) throw e;
       const why = e === SHORT ? 'its entries run past the end of its first block (' + fmt(b1.data.length) + ' bytes decoded)' : e.message;
       info.stops.push('its setup data: ' + why);

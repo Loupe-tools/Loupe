@@ -4,7 +4,7 @@
 
 Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · **Archive and codec limits** · [Limits on what is read from programs](program-reader-limits.md) · [Readers on the page's thread](page-thread-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
-A hostile archive tries to exhaust whatever opens it: kilobytes that unpack to gigabytes, a file list that never ends, data that takes minutes to decode. These limits bound Loupe's decoders, its readers of 7z, RAR 5, cabinet and damaged ZIP archives, and of self-extractor and NSIS payloads.
+A hostile archive tries to exhaust whatever opens it: kilobytes that unpack to gigabytes, a file list that never ends, data that takes minutes to decode. These limits bound Loupe's decoders, its readers of 7z, RAR 5, cabinet and damaged ZIP archives, and of self-extractor, NSIS and Inno Setup payloads.
 
 The path of a file inside a 7z archive, the format with the most stages:
 
@@ -35,6 +35,7 @@ How much the row weighs depends on the cause.
 - A cabinet file that lies past `MAX_UNCOMPRESSED` in its folder.
 - An NSIS header or file that does not read, or payload bytes no file the script names is read from.
 - NSIS strings read by a guess, where the installer's stub does not say how it reads them.
+- Inno Setup setup data or a file that does not read, a failed checksum, or a layout chosen by a guess.
 
 **Noted, verdict unchanged (info):**
 
@@ -180,3 +181,17 @@ Readers of Office documents are bounded the same way:
 | `MAX_ENTRIES` | 10,000 | Parts of a workbook: one with more is not read |
 | `MAX_PARTS` (`office-flat.js`) | 256 | Parts of an Office document saved as text |
 | `MAX_VBA_SOURCE` | 16 MiB | VBA macros carved from a compound file (`.doc`, `.xls`, `.msi`) whose directory cannot be read, 1 MiB per module |
+
+## Inno Setup installers
+
+The setup data is decoded at once; a chunk of files, once, when a file is asked for.
+
+| Constant | Value | What it bounds |
+|---|---|---|
+| `INNO_SETUP_BYTES` | 32 MiB | The setup data decoded |
+| `INNO_SETUP_MS` | 5 s | Decoding and reading it |
+| `INNO_SCRIPT_MS` | 2 s | Listing the Pascal scripts of the opened file and every installer inside it |
+| `INNO_SCRIPT_CHARS` | 8,388,608 characters | One listing kept |
+
+- At most `MAX_ENTRIES` files are listed.
+
