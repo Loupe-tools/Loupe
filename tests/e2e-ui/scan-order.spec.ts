@@ -13,7 +13,8 @@
 // hidden behind other workspace views) and come back to ends with the
 // result of an undisturbed scan: its stopped scan kept the copies that
 // waited, or (room for stopped scans set to nothing) let them go and
-// started again.
+// started again. Started again, it leaves the load's archive budget where
+// one undisturbed scan does.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect, Page } from '@playwright/test';
@@ -187,6 +188,69 @@ test.describe('contents scan order', () => {
       else expect(again).toBeGreaterThan(0);
     });
   }
+
+  // A ZIP whose files unpack to 93 MiB (zeros, mostly): a scan that starts
+  // again reads them again, so the load's archive budget (256 MiB) holds
+  // only an undisturbed scan's reads if each run thrown away gives back
+  // what it charged. The script is named as data, so it is read last.
+  const budgetZip = () => zip([
+    ['A.zip', zip([['a0.txt', text(0)], ['a1.txt', text(1)]])],
+    ['T.zip', zip([['t.txt', 'tiny\n']])],
+    ...[0, 1, 2].map((i): [string, Buffer] => ['b' + i + '.bin', Buffer.alloc(30 << 20)]),
+    ['zz.dat', Buffer.concat([VBS, Buffer.alloc(3 << 20, 0x20)])],
+  ]);
+  const budgets = (page: Page) => page.evaluate(() => {
+    const a = (window as any).app;
+    return { entries: a._archiveBudget.entries, bytes: a._archiveBudget.bytes };
+  });
+
+  test('a file left and come back to twice, its scan started again each time, ends as undisturbed and leaves the archive budget as one scan does', async ({ page }) => {
+    test.setTimeout(300_000);
+    const bytes = budgetZip();
+    await open(page, 'R.zip', bytes);
+    await done(page);
+    const ref = await report(page);
+    expect(JSON.parse(ref).root.severity).toBe('critical');
+    const refBudget = await budgets(page);
+    expect(refBudget.bytes).toBeGreaterThan(90 << 20);
+
+    await gotoBundle(page);
+    await watch(page, 0);
+    // The scan holds once its own files are read and copies wait for the
+    // next level (each run's), so it is left there.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__hold = true;
+      w.__held = 0;
+      const gate = w.app._innerScanGate;
+      w.app._innerScanGate = async function (scan: any) {
+        const top = scan.inner || scan.findings.inner;
+        const ready = () => top._wait && top._wait.files > 0
+          && top.items.length >= (scan.findings._innerFiles || []).length;
+        if (w.__hold && ready() && !scan.__held) { scan.__held = true; w.__held++; }
+        while (w.__hold && scan.__held && !scan.stopped) await new Promise(r => setTimeout(r, 20));
+        return gate.call(this, scan);
+      };
+    });
+    await open(page, 'R.zip', bytes);
+    for (let n = 1; n <= 2; n++) {
+      await page.waitForFunction((n) => (window as any).__held >= n, n, { timeout: 120_000 });
+      await page.locator('#page-container [data-arch-open="T.zip"]').first().click();
+      await page.waitForFunction(() => (window as any).app._fileMeta && (window as any).app._fileMeta.name === 'T.zip');
+      await shown(page);
+      await page.evaluate(() => (window as any).app._navJumpTo(0));
+      await shown(page);
+    }
+    await page.waitForFunction(() => (window as any).__held >= 3, null, { timeout: 120_000 });
+    await page.evaluate(() => { (window as any).__hold = false; });
+    await done(page);
+    expect(await page.evaluate(() => (window as any).__again)).toBe(2);
+    expect(await report(page)).toBe(ref);
+    // What the two drill-downs into T.zip charged stays (a few bytes); the
+    // runs thrown away charged nothing that was kept.
+    const b = await budgets(page);
+    expect(Math.abs(b.bytes - refBudget.bytes)).toBeLessThan(1 << 20);
+  });
 
   test('a file hidden behind other workspace views and shown again ends as undisturbed', async ({ page }) => {
     test.setTimeout(300_000);
