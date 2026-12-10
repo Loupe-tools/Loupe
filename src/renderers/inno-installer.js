@@ -1187,17 +1187,19 @@ const InnoInstaller = (() => {
     };
     let pick = cands[0];
     if (cands.length > 1) {
+      // The release the Setup program says it is, if its layout reads the
+      // setup data to its end; else the first layout that does, said as a
+      // guess.
       const said = programVersion(bytes, t, c.decodeBudget);
-      info.programVersion = said.version;
+      info.programVersion = said.version || null;
       const byProgram = said.version ? cands.find(x => x.releases.includes(said.version)) : null;
-      if (byProgram) { pick = byProgram; how = 'the Setup program it carries is ' + said.version; }
+      const fits = (x) => { const r = tryLayout(x); return !r.error && r.exact; };
+      if (byProgram && fits(byProgram)) { pick = byProgram; how = 'its Setup program says it is ' + said.version; }
       else {
-        let fit = null;
-        for (const x of cands) { const r = tryLayout(x); if (!r.error && r.exact) { fit = x; break; } }
-        pick = fit || cands[0];
-        how = null;
+        const fit = cands.find(x => x !== byProgram && fits(x)) || null;
+        pick = fit || byProgram || cands[0];
         info.guess = 'its id (' + id + ') is written by Inno Setup ' + cands.map(x => x.releases.join(', ')).join('; ') + ', whose layouts differ'
-          + (said.version ? '; the Setup program it carries says ' + said.version + ', which none of them is' : said.why ? '; ' + said.why : '')
+          + (said.version ? '; its Setup program says ' + said.version + (byProgram ? ', whose layout does not read its setup data to its end' : ', which none of them is') : said.why ? '; ' + said.why : '')
           + ': Loupe read it as ' + pick.releases.join(', ') + (fit ? ', the first layout that reads to the end of its setup data' : ', none reading to its end');
         out.incomplete.push({ what: GUESS_ROW, why: info.guess + '; the entries and files listed may not be what its Setup reads', severity: 'medium' });
       }
@@ -1461,15 +1463,32 @@ const InnoInstaller = (() => {
     const b = blk.data.slice();
     unfilter(b, 0);
     if (Codecs.crc32(b, 0, b.length) !== (t.crcExe >>> 0)) return { why: 'its Setup program does not match the CRC its loader gives' };
-    // VS_FIXEDFILEINFO: its signature, its structure version, then the
-    // file version (MS: major.minor, LS: release.build).
-    for (let i = 0; i + 16 <= b.length; i += 4) {
-      if (b[i] === 0xBD && b[i + 1] === 0x04 && b[i + 2] === 0xEF && b[i + 3] === 0xFE && u32(b, i + 4) === 0x00010000) {
-        const ms = u32(b, i + 8), ls = u32(b, i + 12);
-        return { version: [ms >>> 16, ms & 0xFFFF, ls >>> 16].join('.') };
+    // The version Setup writes to its log ("Inno Setup version 5.6.1
+    // (u)": SetupTitle and SetupVersion, constants of its build), as an
+    // ANSI or a UTF-16 string.
+    const v = findVersion(b, false) || findVersion(b, true);
+    return v ? { version: v } : { why: 'its Setup program does not name its release ("Inno Setup version …")' };
+  }
+  const SAYS = 'Inno Setup version ';
+  function findVersion(b, wide) {
+    const w = wide ? 2 : 1;
+    const needle = new Uint8Array(SAYS.length * w);
+    for (let i = 0; i < SAYS.length; i++) needle[i * w] = SAYS.charCodeAt(i);
+    let from = 0;
+    for (let tries = 0; tries < 64; tries++) {
+      const at = typeof LoupeBytes !== 'undefined' ? LoupeBytes.indexOf(b, needle, from) : -1;
+      if (at < 0) return null;
+      let s = '';
+      for (let k = at + needle.length; k + w <= b.length && s.length < 12; k += w) {
+        const c = b[k] | (wide ? b[k + 1] << 8 : 0);
+        if (!((c >= 0x30 && c <= 0x39) || c === 0x2E)) break;
+        s += String.fromCharCode(c);
       }
+      const m = /^(\d+\.\d+\.\d+)(?:\.\d+)?$/.exec(s.replace(/\.$/, ''));
+      if (m) return m[1];
+      from = at + 1;
     }
-    return { why: 'its Setup program has no version resource' };
+    return null;
   }
 
   function memberPath(s) {
