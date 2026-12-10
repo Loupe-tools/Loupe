@@ -52,7 +52,7 @@ KEEP = {
     'IniEntry': ('Options',),
     'RegistryEntry': ('RootKey', 'Typ', 'Options', 'Bitness'),
     'DeleteEntry': ('DeleteType',),
-    'RunEntry': ('Wait', 'Options', 'Bitness'),
+    'RunEntry': ('ShowCmd', 'Wait', 'Options', 'Bitness'),
     'FileLocationEntry': ('FirstSlice', 'LastSlice', 'StartOffset', 'ChunkSuboffset', 'OriginalSize',
                           'ChunkCompressedSize', 'SHA1Sum', 'SHA256Sum', 'MD5Sum', 'CRC', 'Flags'),
     'EncryptionHeader': ('EncryptionUse',),

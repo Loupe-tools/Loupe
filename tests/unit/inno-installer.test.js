@@ -129,13 +129,14 @@ test('every layout: the files under their destinations, byte for byte; the Setup
       assert.equal(i.guess, null, label);
       assert.deepEqual(rows(f, 'medium').map(x => x.what), [], label);
       const m = inno(f);
-      const paths = m.map(e => e.path);
-      assert.deepEqual(paths, ['[Inno Setup script].iss', '[Inno Setup program].exe', '{app}/a.txt', '{app}/bin/b.exe', '{tmp}/c.dat'], label);
+      const paths = Array.from(m, e => e.path);
+      assert.deepEqual(paths, ['[Inno Setup script].iss', '[Inno Setup program].exe', '{tmp}/_isetup/_iszlib.dll', '{app}/a.txt', '{app}/bin/b.exe', '{tmp}/c.dat'], label);
       const got = await readAll(m);
-      assert.equal(sha(got[2].bytes), sha(s.files.a), label);
-      assert.equal(sha(got[3].bytes), sha(s.files.b), label + ': the call filter undone');
-      assert.equal(sha(got[4].bytes), sha(s.files.c), label);
+      assert.equal(sha(got[3].bytes), sha(s.files.a), label);
+      assert.equal(sha(got[4].bytes), sha(s.files.b), label + ': the call filter undone');
+      assert.equal(sha(got[5].bytes), sha(s.files.c), label);
       assert.equal(sha(got[1].bytes), sha(program), label + ': the Setup program');
+      assert.equal(got[2].bytes.toString('latin1'), 'MZ decompressor DLL (test)', label + ': the DLL Setup loads');
       const text = got[0].bytes.toString('utf8');
       assert.match(text, /\[Run\]\nName: "\{tmp\}\\c\.dat"; Parameters: "\/quiet ""x"""; ShowCmd: hidden; Flags: shellexec; Check: "IsAdmin"/, label);
       assert.match(text, /\[Registry\]\nRoot: HKCU; Subkey: "Software\\Example"; ValueName: "Path"; ValueData: "\{app\}"; ValueType: string/, label);
@@ -149,7 +150,7 @@ test('every layout: the files under their destinations, byte for byte; the Setup
       const g = facts.find(x => x.key === 'inno');
       assert.ok(g, label);
       assert.ok(facts.find(x => x.key === 'inno.run'), label);
-      assert.deepEqual(facts.find(x => x.key === 'inno.imports').rows[0], ['URLDownloadToFileW', 'urlmon.dll'], label);
+      assert.deepEqual(Array.from(facts.find(x => x.key === 'inno.imports').rows[0]), ['URLDownloadToFileW', 'urlmon.dll'], label);
       assert.ok(facts.find(x => x.key === 'inno.strings').items.includes('https://example.invalid/payload.bin'), label);
     }
   }
@@ -307,22 +308,30 @@ test('ids that lie or that Loupe has no layout for name the installer and read n
 });
 
 test('an id several releases write: the release its Setup program names, else a guess at medium', async () => {
+  // 5.5.7 to 5.6.1 all write "(5.5.7)"; 5.6.0 counts its wizard images,
+  // 5.5.7 to 5.5.9 do not, so with an image the layouts read differently.
+  const image = [[Buffer.from('BM wizard image')]];
   for (const [k, rel] of [[0, '5.5.7'], [1, '5.5.9'], [2, '5.6.1']]) {
-    const s = spec(ID5A, { layoutIndex: k });
+    const s = Object.assign(spec(ID5A, { layoutIndex: k }), { images: k === 2 ? [image[0], image[0]] : [[image[0][0]], [image[0][0]]] });
     const said = await analyse(B.build(L, Object.assign({}, s, { program: Buffer.from('MZ..Inno Setup version ' + rel + ' (a)\0', 'latin1') })).bytes);
-    assert.ok(said.exeInfo.inno.releases.includes(rel === '5.6.1' ? '5.6.1' : rel), rel);
+    assert.ok(said.exeInfo.inno.releases.includes(rel), rel);
     assert.equal(said.exeInfo.inno.guess, null);
     assert.equal(rows(said, 'medium').length, 0, rel);
+    assert.match(said.exeInfo.inno.layoutBy, /its Setup program says it is/);
     // A program that names no release: the first layout that reads to the
     // end, said as a guess.
     const silent = await analyse(B.build(L, Object.assign({}, s, { program: Buffer.from('MZ no version here') })).bytes);
     assert.ok(silent.exeInfo.inno.guess, rel);
     assert.ok(rows(silent, 'medium').some(x => /read by a guess/.test(x.what)), rel);
-    // A program that names a release whose layout does not read the data.
-    const wrong = rel === '5.6.1' ? '5.5.7' : '5.6.1';
-    const lie = await analyse(B.build(L, Object.assign({}, s, { program: Buffer.from('MZ..Inno Setup version ' + wrong + ' (a)\0', 'latin1') })).bytes);
-    assert.ok(rows(lie, 'medium').some(x => /read by a guess/.test(x.what)), rel + ' / ' + wrong);
+    assert.equal(inno(silent).filter(e => /^\{app\}/.test(e.path)).length, 2, rel);
   }
+  // A program that names a release whose layout does not read the data:
+  // read by the layout that does, said as a guess.
+  const s = Object.assign(spec(ID5A, { layoutIndex: 2 }), { images: [image[0], image[0]] });
+  const lie = await analyse(B.build(L, Object.assign({}, s, { program: Buffer.from('MZ..Inno Setup version 5.5.7 (a)\0', 'latin1') })).bytes);
+  assert.ok(rows(lie, 'medium').some(x => /read by a guess/.test(x.what)));
+  assert.match(lie.exeInfo.inno.guess, /its Setup program says 5\.5\.7, whose layout does not read its setup data to its end/);
+  assert.ok(lie.exeInfo.inno.releases.includes('5.6.1'));
 });
 
 test('encrypted setup data or files are named, not read', async () => {
@@ -380,16 +389,16 @@ test('the Pascal script: tables that refer outside or to themselves, unknown ins
   // An instruction it does not know: the function's listing stops there.
   r = run(B.ifps({ procs: [{ code: Buffer.concat([B.op.push(B.op.ustr(0, 'before')), Buffer.from([77, 1, 2, 3]), B.op.push(B.op.ustr(0, 'after'))]), name: 'F' }] }));
   assert.equal(r.ok, true);
-  assert.deepEqual(r.strings, ['before']);
+  assert.deepEqual(Array.from(r.strings), ['before']);
   assert.match(r.procs[0].stopped, /instruction Loupe does not know/);
   // A string constant whose length runs past the code.
   r = run(B.ifps({ procs: [{ code: Buffer.concat([Buffer.from([2, 1, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0x7F])]), name: 'F' }] }));
   assert.equal(r.ok, true);
-  assert.deepEqual(r.strings, []);
+  assert.deepEqual(Array.from(r.strings), []);
   // A string as many times as fits: kept once, counted every time.
   const many = Buffer.concat(Array.from({ length: 5000 }, () => B.op.push(B.op.ustr(0, 'same'))));
   r = run(B.ifps({ procs: [{ code: many, name: 'F' }] }));
-  assert.deepEqual(r.strings, ['same']);
+  assert.deepEqual(Array.from(r.strings), ['same']);
   assert.equal(r.nStrings, 5000);
   // A clock already spent stops the walk, and says so.
   const big = Buffer.concat(Array.from({ length: 20000 }, (_, i) => B.op.push(B.op.ustr(0, 's' + i))));
@@ -404,10 +413,13 @@ test('budgets and clocks stop the reader with a reason, at info', async () => {
   let f = await withLimits({ INNO_SETUP_BYTES: 64 }, () => analyse(built.bytes));
   assert.ok(rows(f, 'info').some(x => /setup data was not read/.test(x.what)), JSON.stringify(rows(f)));
   assert.equal(inno(f).length, 0);
-  // The load's decode budget spent: the files say so.
+  // The load's decode budget spent: a compressed file stops with
+  // 'budget', and the program says it was unpacked only in part.
   const db = new ctx.CodecBudget(0);
   f = await analyse(built.bytes, { _decodeBudget: db });
-  assert.ok(rows(f).length > 0);
+  const a = (await readAll(inno(f).filter(e => e.path === '{app}/a.txt')))[0];
+  assert.equal(a.why, 'budget');
+  assert.ok(rows(f, 'info').some(x => /unpacked only in part/.test(x.what)));
   // The archive budget spent: a file stops with 'limit'.
   const agg = new ctx.ArchiveBudget();
   f = await analyse(built.bytes, { _archiveBudget: agg });

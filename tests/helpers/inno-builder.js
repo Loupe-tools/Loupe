@@ -208,7 +208,11 @@ function setupData(lay, spec) {
   const img = spec.images || [];
   if (sets) for (let k = 0; k < sets; k++) { const l = img[k] || []; parts.push(i32(l.length)); for (const b of l) parts.push(u32(b.length), b); }
   else for (let k = 0; k < 2; k++) { const b = (img[k] && img[k][0]) || Buffer.alloc(0); parts.push(u32(b.length), b); }
-  for (const d of spec.dlls || []) parts.push(u32(d.length), d);
+  // The DLLs Setup writes and loads: the decompressor's for zlib and
+  // bzip2, the decryption one's before 6.4.0 when files are encrypted, the
+  // 7-Zip library's from 6.5.0 when one is named.
+  const dlls = spec.dlls || (hf.CompressMethod === 'cmZip' || hf.CompressMethod === 'cmBzip' ? [Buffer.from('MZ decompressor DLL (test)')] : []);
+  for (const d of dlls) parts.push(u32(d.length), d);
   if (spec.tail) parts.push(spec.tail);
   return Buffer.concat(parts);
 }

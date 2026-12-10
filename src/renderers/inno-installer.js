@@ -256,7 +256,12 @@ const InnoInstaller = (() => {
       const c = Math.min(chunkAt.length - 1, Math.floor((n - 1) / 4096));
       return Math.min(out.end, chunkAt[c] + 4100);
     };
-    if (!out.compressed) { out.data = packed; out.readTo = out.end; return out; }
+    if (!out.compressed) {
+      if (packed.length > cap) { out.over = true; out.limit = true; out.error = 'it holds more than the ' + Codecs.fmtSize(cap) + ' Loupe reads of the setup data'; return out; }
+      out.data = packed;
+      out.readTo = out.end;
+      return out;
+    }
     if (packed.length < 5 || typeof Lzma === 'undefined') { out.error = 'its LZMA properties are cut short'; return out; }
     const props = Lzma.parseProps(packed.subarray(0, 5));
     if (!props) { out.error = 'its LZMA properties are not valid'; return out; }
