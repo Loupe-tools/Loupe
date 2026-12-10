@@ -237,11 +237,11 @@ test('a scan started again twice and three times ends as undisturbed, and leaves
   // charges the reads once more.
   //
   // A stop with no copies waiting keeps the scan, which resumes: the file
-  // whose turn it cut short gives back what its read charged and is read
-  // again, from where its reader then is (a cabinet's kept block costs
-  // nothing, a 7z folder before its decoder's place is decoded from its
-  // start). There the decode budget depends on the reader; the archive
-  // budget is exact.
+  // whose turn it cut short gives back what its read charged, its reader
+  // lets go of what that read left it, and it is read again, charged the
+  // decoding that does (a folder decoded from its start). There the
+  // archive budget is exact and the decode budget never below an
+  // undisturbed scan's.
   const S = require('../helpers/sevenz-craft.js');
   await stopsThread(async (ask) => {
     const vbs = VBS();
@@ -277,6 +277,7 @@ test('a scan started again twice and three times ends as undisturbed, and leaves
             assert.equal(r.root, ref.root, where);
             assert.deepEqual(r.spent, ref.spent, where);
             assert.deepEqual([r.budgets.entries, r.budgets.bytes], [ref.budgets.entries, ref.budgets.bytes], where);
+            assert.ok(r.budgets.decoded >= ref.budgets.decoded && r.budgets.units >= ref.budgets.units, where + ': ' + JSON.stringify([r.budgets, ref.budgets]));
             assert.ok(r.leaves >= 1 && r.again <= r.leaves, where);
             if (r.again === times) {
               restarted++;

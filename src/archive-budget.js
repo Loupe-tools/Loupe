@@ -40,10 +40,11 @@
 //   * `decoded(n)` — `n` bytes were decoded to extract members. False once
 //     the decoded bytes pass the cap (`bytesLeft` is then 0); `decodedReason`
 //     says so. Does not latch `reason`.
-//   * `lane()` — a budget that charges this one and counts what went
-//     through it (a reader's, to say what one read charged).
-//   * `giveBack({ entries, bytes })` — what a thrown-away run of the
-//     contents scan charged, given back (`epoch` counts resets).
+//   * `lane()` — a budget that charges this one and counts what this one
+//     took through it, nothing it refused (a reader's, to say what one
+//     read charged).
+//   * `giveBack({ entries, bytes, latch })` — what a thrown-away run of
+//     the contents scan charged, given back (`epoch` counts resets).
 //   * `bytesLeft` (getter) — decoded bytes still allowed.
 //   * `exhausted` (getter) — boolean.
 //   * `reason`    (getter) — string; empty when not exhausted.
@@ -76,16 +77,22 @@ class ArchiveBudget {
     this._bytes = 0;
     this._reason = '';
     this.parent = parent instanceof ArchiveBudget ? parent : null;
-    // Goes up with each reset: what was charged before one is not given
-    // back after it (`giveBack`, InnerFiles.account).
-    this.epoch = 0;
+    // How many times a charge latched `reason` (`consume`; a lane's,
+    // through it), given back with what it charged.
+    this.latched = 0;
+    this._resets = 0;
   }
+
+  // Goes up with each reset of this budget or of one it charges: what was
+  // charged before one is not given back after it (`giveBack`,
+  // InnerFiles.account).
+  get epoch() { return this._resets + (this.parent ? this.parent.epoch : 0); }
 
   reset() {
     this._entries = 0;
     this._bytes = 0;
     this._reason = '';
-    this.epoch++;
+    this._resets++;
   }
 
   // A lane: a budget that charges this one exactly as a charge of this
@@ -97,13 +104,15 @@ class ArchiveBudget {
   // `d.entries` and `d.bytes` that were charged here are given back: the
   // contents scan's run that charged them was thrown away, and a run that
   // starts again charges them again (src/app/app-inner-scan.js). Never
-  // below nothing. A cap latched by a listing row (`reason`) stays.
+  // below nothing. A cap latched (`reason`) stays, unless one of those
+  // charges latched it (`d.latch`): the next row is then measured again.
   giveBack(d) {
     if (!d) return;
     const e = Number.isFinite(d.entries) && d.entries > 0 ? d.entries : 0;
     const b = Number.isFinite(d.bytes) && d.bytes > 0 ? d.bytes : 0;
     this._entries = Math.max(0, this._entries - e);
     this._bytes = Math.max(0, this._bytes - b);
+    if (Number.isFinite(d.latch) && d.latch > 0) this._reason = '';
   }
 
   /**
@@ -120,9 +129,12 @@ class ArchiveBudget {
    */
   consume(entries, bytes) {
     if (this.parent) {
-      const ok = this.parent.consume(entries, bytes);
-      this._entries += (entries | 0) > 0 ? (entries | 0) : 0;
-      this._bytes += Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+      // What the parent took, which is nothing once its cap is latched.
+      const p = this.parent, e0 = p.entries, b0 = p.bytes, l0 = p.latched;
+      const ok = p.consume(entries, bytes);
+      this._entries += Math.max(0, p.entries - e0);
+      this._bytes += Math.max(0, p.bytes - b0);
+      this.latched += Math.max(0, p.latched - l0);
       return ok;
     }
     if (this._reason) return false;       // already exhausted — short-circuit.
@@ -140,6 +152,7 @@ class ArchiveBudget {
     this._bytes   += b;
 
     if (this._entries > capE) {
+      this.latched++;
       this._reason =
         `Aggregate archive-entry budget exhausted at ${String(capE).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} entries — ` +
         `further nested-archive rows skipped to bound memory.`;
@@ -149,6 +162,7 @@ class ArchiveBudget {
     // row that brings bytes of its own trips this cap.
     if (b > 0 && this._bytes > capB) {
       const mib = Math.round(capB / (1024 * 1024));
+      this.latched++;
       this._reason =
         `Aggregate decompressed-bytes budget exhausted at ${mib} MiB — ` +
         `further nested-archive rows skipped to bound memory.`;
@@ -164,9 +178,14 @@ class ArchiveBudget {
    * @returns {boolean} false once the decoded bytes are past the cap.
    */
   decoded(n) {
+    if (this.parent) {
+      const p = this.parent, b0 = p.bytes;
+      const ok = p.decoded(n);
+      this._bytes += Math.max(0, p.bytes - b0);
+      return ok;
+    }
     const b = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
     this._bytes += b;
-    if (this.parent) return this.parent.decoded(n);
     return this._bytes <= ArchiveBudget._byteCap();
   }
 

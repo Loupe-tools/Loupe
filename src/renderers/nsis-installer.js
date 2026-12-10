@@ -1065,6 +1065,7 @@ const NsisInstaller = (() => {
       // at a time, and only this payload's charge these.
       this.archiveLane = this.archiveBudget && typeof this.archiveBudget.lane === 'function' ? this.archiveBudget.lane() : null;
       this.decodeLane = this.decodeBudget && typeof this.decodeBudget.lane === 'function' ? this.decodeBudget.lane() : null;
+      this.forgetFn = () => this.forget();
       // The solid stream's decoder: { s, pos, timer, …, and where its
       // items are as `_pass` reads them: ln, lw (a length word's bytes so
       // far), ip (the item's start), left (its bytes still to come), un (no
@@ -1130,13 +1131,13 @@ const NsisInstaller = (() => {
     // `how`: the read's terms (InnerFiles: the account of what it charges).
     read(item, path, cap, how) {
       return serial(() => InnerFiles.counted(how, [[this.archiveBudget, this.archiveLane], [this.decodeBudget, this.decodeLane]],
-        () => this._read(item, path, cap), () => this.forget()));
+        () => this._read(item, path, cap), this.forgetFn));
     }
 
     // What its reads left it is let go (the solid stream's decoder, the
-    // last file read), between reads: the reads it was kept for were given
-    // back (InnerFiles.account), and the files read again cost what they
-    // cost the first time.
+    // last file read), between reads: what the reads it was kept for
+    // charged was given back (InnerFiles.account), and a file read again is
+    // charged the decoding its reading does, never handed out again free.
     forget() {
       return serial(() => { this.drop(); this.last = null; });
     }

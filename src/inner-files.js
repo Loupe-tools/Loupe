@@ -369,28 +369,33 @@ const InnerFiles = {
   // the contents scan. Kept per budget, and per reset of it (`epoch`): what
   // was charged before a reset is not given back after it. `skip`: budgets
   // not counted (the scan's own, which it sets back itself).
-  //   add(budget, d)    d: { entries, bytes } (ArchiveBudget) or
+  //   add(budget, d)    d: { entries, bytes, latch } (ArchiveBudget) or
   //                     { used, again, ms, units } (CodecBudget)
   //   mark()            what it holds now
   //   giveBack(since)   gives back what was added since `mark()` (all of it
   //                     without one) and holds that mark again
-  //   touch(forget)     a reader that charged what it counts: given all of
-  //                     it back, the account calls `forget()`, and the
-  //                     reader lets go of what those reads left it (a
-  //                     decoder's place, the last block or file it decoded),
-  //                     so that reading the same files again costs what it
-  //                     cost the first time
+  //   touch(forget)     a reader that charged what it counts: given back
+  //                     what reads of it charged (all, or since a mark it
+  //                     was read after), the account calls `forget()`, and
+  //                     the reader lets go of what those reads left it (a
+  //                     decoder's place, a checkpoint, the last file it
+  //                     decoded), so that a file read again is charged the
+  //                     decoding its reading does: what it cost the first
+  //                     time, or more for a reader read on since (a file
+  //                     whose turn a stop cut short), never less
   //   counts(budget)    whether it counts what `budget` is charged
   //   of(budget)        what it holds for `budget` (for tests)
   account(skip) {
-    const KEYS = ['entries', 'bytes', 'used', 'again', 'ms', 'units'];
+    const KEYS = ['entries', 'bytes', 'latch', 'used', 'again', 'ms', 'units'];
     const rows = new Map();
-    const forgets = new Set();
+    // Each reader's `forget`, with when it was last touched.
+    const forgets = new Map();
+    let seq = 0;
     const no = new Set((skip || []).filter(Boolean));
     const copy = (r) => ({ epoch: r.epoch, d: Object.assign({}, r.d) });
     return {
       counts(budget) { return !!budget && !no.has(budget); },
-      touch(forget) { if (typeof forget === 'function') forgets.add(forget); },
+      touch(forget) { if (typeof forget === 'function') forgets.set(forget, ++seq); },
       add(budget, d) {
         if (!budget || !d || no.has(budget)) return;
         const ep = budget.epoch || 0;
@@ -401,6 +406,7 @@ const InnerFiles = {
       mark() {
         const m = new Map();
         for (const [b, r] of rows) m.set(b, copy(r));
+        m.seq = seq;
         return m;
       },
       giveBack(since) {
@@ -417,9 +423,9 @@ const InnerFiles = {
           if (s && s.epoch === r.epoch) rows.set(b, copy(s));
           else rows.delete(b);
         }
-        if (since) return;
-        const fs = [...forgets];
-        forgets.clear();
+        const at = since && Number.isFinite(since.seq) ? since.seq : -1;
+        const fs = [...forgets].filter(([, n]) => n > at).map(([f]) => f);
+        for (const f of fs) forgets.delete(f);
         for (const f of fs) f();
       },
       of(budget) {
@@ -432,7 +438,7 @@ const InnerFiles = {
   // What `b` has been charged so far, as an account counts it.
   _tally(b) {
     if (!b) return null;
-    if (typeof b.decoded === 'function') return { entries: b.entries || 0, bytes: b.bytes || 0 };
+    if (typeof b.decoded === 'function') return { entries: b.entries || 0, bytes: b.bytes || 0, latch: b.latched || 0 };
     const c = b.clock || null;
     return { used: b.used || 0, again: b.again || 0, ms: c ? c.ms || 0 : 0, units: c ? c.units || 0 : 0 };
   },

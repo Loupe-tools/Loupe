@@ -155,6 +155,74 @@ test('lanes: a lane stops where its budget does and says what it says; it counts
   assert.equal(d.used, 0);
 });
 
+test('lanes hostile: a row its budget refused (its cap latched) is not counted; a row that latched the cap is, and given back, the cap is measured again', () => {
+  const capE = ctx.PARSER_LIMITS.MAX_AGGREGATE_ENTRIES;
+  const capB = ArchiveBudget._byteCap();
+  // The cap latched by another's row: rows through a lane take nothing,
+  // and the account holds nothing, so nothing of the other's is given back.
+  const a = new ArchiveBudget();
+  assert.equal(a.consume(capE + 1, 0), false);
+  const acct = InnerFiles.account();
+  const la = a.lane();
+  InnerFiles.counted({ account: acct }, [[a, la]], () => {
+    assert.equal(la.consume(5, 1000), false);
+    assert.equal(la.consume(1, 0), false);
+  });
+  assert.equal(a.entries, capE + 1);
+  assert.deepEqual({ ...acct.of(a) }, {});
+  acct.giveBack();
+  assert.equal(a.entries, capE + 1);
+  assert.ok(a.exhausted);
+  // A row through a lane (of a lane) latches the cap: counted with its
+  // latch; rows refused after it are not; given back, the budget is as
+  // before it and the next row is measured again.
+  for (const [ent, bytes] of [[5, 0], [1, capB]]) {
+    const b = new ArchiveBudget();
+    b.consume(capE - 2, 0);
+    b.decoded(100);
+    const before = b.snapshot();
+    const acct2 = InnerFiles.account();
+    const lb = b.lane().lane();
+    InnerFiles.counted({ account: acct2 }, [[b, lb]], () => {
+      assert.equal(lb.consume(ent, bytes), false);
+      assert.equal(lb.consume(1, 7), false);
+    });
+    assert.deepEqual({ ...acct2.of(b) }, Object.assign({ entries: ent, latch: 1 }, bytes ? { bytes } : {}));
+    assert.ok(b.exhausted);
+    acct2.giveBack();
+    assert.deepEqual(b.snapshot(), before);
+    assert.equal(b.consume(1, 0), true);
+  }
+  // Bytes decoded through a lane are what the budget took, past its cap
+  // too (a decode is never refused, only said spent).
+  const c = new ArchiveBudget();
+  c.decoded(capB - 5);
+  const acct3 = InnerFiles.account();
+  const lc = c.lane();
+  InnerFiles.counted({ account: acct3 }, [[c, lc]], () => { assert.equal(lc.decoded(9), false); });
+  assert.deepEqual({ ...acct3.of(c) }, { bytes: 9 });
+  acct3.giveBack();
+  assert.equal(c.bytes, capB - 5);
+});
+
+test('a reset anywhere up a budget\'s chain: what was charged before it is not given back after it', () => {
+  const root = new CodecBudget();
+  const child = new CodecBudget(1000, { parent: root });
+  const acct = InnerFiles.account();
+  InnerFiles.counted({ account: acct }, [[child, child]], () => child.charge(100));
+  assert.equal(acct.of(child).used, 100);
+  root.reset();
+  root.charge(30);
+  acct.giveBack();
+  assert.equal(root.used, 30);
+  assert.equal(child.used, 100);
+  const a = new ArchiveBudget();
+  const lane = a.lane();
+  const e0 = lane.epoch;
+  a.reset();
+  assert.notEqual(lane.epoch, e0);
+});
+
 test('counted: a synchronous read counts its charges on the budget itself; one that throws counts what it charged too', () => {
   const d = new CodecBudget();
   const acct = InnerFiles.account();
@@ -320,6 +388,82 @@ test('NSIS: files read with an account out of a solid stream, a stranger chargin
   for (const e of files(L.f).slice(0, 3)) await e.read({ account: again });
   assert.deepEqual({ ...again.of(L.archive) }, { bytes: cost.bytes });
   assert.equal(again.of(L.decode).used, cost.used);
+});
+
+// ── A file whose turn a stop cut short ─────────────────────────────────
+//
+// Its read is given back (since the mark taken before it) and the file is
+// read again on resume. The archive budget ends where an undisturbed read
+// leaves it; the decode budget never below it: a reader lets go of what
+// that read left it (a decoder past the file, a checkpoint, the file's
+// bytes kept), so reading it again is charged the decoding it does, never
+// handed out free. Given back whole afterwards, the budgets are where they
+// were before any read, not below.
+
+async function cutThenAgain(make, files, order, k) {
+  const alone = await listed(make);
+  const a0 = state(alone);
+  for (const i of order) await files(alone.f)[i].read();
+  await files(alone.f)[k].read();
+  const undisturbed = minus(state(alone), a0);
+  const L = await listed(make);
+  const before = state(L);
+  const acct = InnerFiles.account();
+  for (const i of order) await files(L.f)[i].read({ account: acct });
+  const m = acct.mark();
+  await files(L.f)[k].read({ account: acct });
+  acct.giveBack(m);
+  await files(L.f)[k].read({ account: acct });
+  const resumed = minus(state(L), before);
+  acct.giveBack();
+  return { undisturbed, resumed, after: minus(state(L), before) };
+}
+const ZERO = { entries: 0, bytes: 0, used: 0, again: 0, units: 0 };
+
+test('a file whose turn a stop cut short, read again: the archive budget as undisturbed, the decode budget never below; given back whole, nothing below where it was', async () => {
+  // ZIP: each member read on its own.
+  {
+    const zip = new JSZip();
+    for (let i = 0; i < 3; i++) zip.file('f' + i + '.bin', bytesOf(200000 + i, 20 + i), { compression: 'DEFLATE' });
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const loaded = await JSZip.loadAsync(bytes);
+    const r = await cutThenAgain(() => InnerFiles.fromZip(loaded), (f) => f, [0], 2);
+    assert.deepEqual(r.resumed, r.undisturbed, 'zip');
+    assert.deepEqual(r.after, ZERO, 'zip');
+  }
+  // 7z: one solid folder.
+  {
+    const arc = solid7z([bytesOf(500000, 11), bytesOf(700000, 12), bytesOf(300000, 13)]);
+    const r = await cutThenAgain(() => new ctx.SevenZRenderer().analyzeForSecurity(ab(arc), 'a.7z'), (f) => f._innerFiles, [0], 2);
+    assert.equal(r.resumed.bytes, r.undisturbed.bytes, '7z');
+    assert.ok(r.resumed.used >= r.undisturbed.used, '7z: ' + JSON.stringify(r));
+    assert.deepEqual(r.after, ZERO, '7z');
+  }
+  // Cabinet: a file passed over (not read) between the two, long enough
+  // for checkpoints inside it.
+  {
+    const parts = [bytesOf(200000, 14), bytesOf(3 * 1024 * 1024, 15), bytesOf(200000, 16)];
+    let off = 0;
+    const cab = C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(Buffer.concat(parts), 32768) }],
+      files: parts.map((p, i) => { const f = { name: 'f' + i + '.bin', size: p.length, uoff: off, folder: 0 }; off += p.length; return f; }) });
+    const r = await cutThenAgain(() => new ctx.CabRenderer().analyzeForSecurity(ab(cab), 'a.cab'), (f) => f._innerFiles, [0], 2);
+    assert.ok(r.resumed.used >= r.undisturbed.used, 'cab: ' + JSON.stringify(r));
+    assert.ok(r.resumed.units >= r.undisturbed.units, 'cab: ' + JSON.stringify(r));
+    assert.deepEqual(r.after, ZERO, 'cab');
+  }
+  // NSIS: files out of a solid stream; the last file read is kept for a
+  // file that shares its item.
+  {
+    const DIR = path.join(__dirname, '..', 'fixtures', 'nsis');
+    const pay = fs.readFileSync(path.join(DIR, 'lzma-solid-unicode.payload'));
+    const prog = P.pe({ overlay: pay, imports: { 'KERNEL32.dll': ['CreateFileW', 'MoveFileExW', 'GetModuleHandleA'] } });
+    const files = (f) => (f._innerFiles || []).filter(e => e.source === 'nsis' && !e.nsisScript);
+    const r = await cutThenAgain(() => new ctx.PeRenderer().analyzeForSecurity(ab(prog.bytes), 'setup.exe'), files, [0], 3);
+    assert.ok(r.undisturbed.used > 0, 'nsis: ' + JSON.stringify(r));
+    assert.equal(r.resumed.bytes, r.undisturbed.bytes, 'nsis');
+    assert.ok(r.resumed.used >= r.undisturbed.used, 'nsis: ' + JSON.stringify(r));
+    assert.deepEqual(r.after, ZERO, 'nsis');
+  }
 });
 
 test('a budget reset while a read is under way: that read counts nothing of it, and nothing is given back past the reset', async () => {

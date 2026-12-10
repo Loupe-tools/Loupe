@@ -98,12 +98,15 @@ class CodecBudget {
     // Of `used`, what readers decoded a second time (a 7z folder started
     // over): a stop for this budget says it.
     this.again = 0;
-    // Goes up with each reset: what was charged before one is not given
-    // back after it (`giveBack`, InnerFiles.account).
-    this.epoch = 0;
+    this._resets = 0;
   }
 
-  reset() { this.used = 0; this.clock = null; this.scripts = null; this.again = 0; this.epoch++; }
+  // Goes up with each reset of this budget or of one up its chain: what
+  // was charged before one is not given back after it (`giveBack`,
+  // InnerFiles.account).
+  get epoch() { return this._resets + (this.parent && this.parent.epoch ? this.parent.epoch : 0); }
+
+  reset() { this.used = 0; this.clock = null; this.scripts = null; this.again = 0; this._resets++; }
 
   // A lane: a budget of a reader's own over this one, with no limit of
   // its own, so it stops where this one does and says what this one says,

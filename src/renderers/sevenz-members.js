@@ -293,6 +293,7 @@ const SevenZMembers = (() => {
       // at a time, and only this archive's charge these.
       this.archiveLane = this.archiveBudget && typeof this.archiveBudget.lane === 'function' ? this.archiveBudget.lane() : null;
       this.decodeLane = this.decodeBudget && typeof this.decodeBudget.lane === 'function' ? this.decodeBudget.lane() : null;
+      this.forgetFn = () => this.forget();
       this.run = null;
       this.opened = new Set();     // folders whose decoder has been started
       this.restarts = 0;           // starts of a folder started before
@@ -328,14 +329,14 @@ const SevenZMembers = (() => {
      *  charges). */
     read(index, path, cap, how) {
       return serial(() => InnerFiles.counted(how, [[this.archiveBudget, this.archiveLane], [this.decodeBudget, this.decodeLane]],
-        () => this._read(index, path, cap), () => this.forget()));
+        () => this._read(index, path, cap), this.forgetFn));
     }
 
     /** What its reads left it is let go (its decoder, and where its
      *  folders were decoded to: a folder read again is not decoded
-     *  "again"), between reads: the reads it was kept for were given back
-     *  (InnerFiles.account), and the files read again cost what they cost
-     *  the first time. */
+     *  "again"), between reads: what the reads it was kept for charged
+     *  was given back (InnerFiles.account), and the files read again cost
+     *  what they cost the first time. */
     forget() {
       return serial(() => {
         if (this.run) this.run.drop();
