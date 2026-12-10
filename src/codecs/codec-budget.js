@@ -138,15 +138,21 @@ class CodecBudget {
 
   // What it has spent, and that again: a file of the contents scan whose
   // analysis a stop cut short is analysed again, on resume, under what
-  // the budget had left before it (src/app/app-inner-scan.js). The clock
-  // is set back in place: a reader may hold it.
-  snapshot() { return { used: this.used, again: this.again, clock: this.clock ? Object.assign({}, this.clock) : null }; }
+  // the budget had left before it (src/app/app-inner-scan.js). The clocks
+  // (the cabinet reader's, the NSIS script walks') are set back in place:
+  // a reader may hold one.
+  snapshot() {
+    const copy = (c) => (c ? Object.assign({}, c) : null);
+    return { used: this.used, again: this.again, clock: copy(this.clock), scripts: copy(this.scripts) };
+  }
   restore(s) {
     if (!s) return;
     this.used = s.used;
     this.again = s.again;
-    if (s.clock && this.clock) Object.assign(this.clock, s.clock);
-    else this.clock = s.clock ? Object.assign({}, s.clock) : null;
+    for (const k of ['clock', 'scripts']) {
+      if (s[k] && this[k]) Object.assign(this[k], s[k]);
+      else this[k] = s[k] ? Object.assign({}, s[k]) : null;
+    }
   }
 
   get own() { return this.used >= this.limit ? 0 : this.limit - this.used; }

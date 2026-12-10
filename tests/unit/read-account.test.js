@@ -223,6 +223,31 @@ test('a reset anywhere up a budget\'s chain: what was charged before it is not g
   assert.notEqual(lane.epoch, e0);
 });
 
+test('a decode budget set back (a file whose turn a stop cut short): its clocks too, the NSIS script walks\' included, in place', () => {
+  const d = new CodecBudget();
+  d.charge(10);
+  d.clock = { ms: 1, units: 2 };
+  d.scripts = { all: 5, files: 3 };
+  const s = d.snapshot();
+  const clock = d.clock, scripts = d.scripts;
+  d.charge(50);
+  d.clock.ms += 7;
+  d.scripts.all += 900;
+  d.scripts.files += 400;
+  d.restore(s);
+  assert.equal(d.used, 10);
+  assert.equal(d.clock, clock);
+  assert.equal(d.scripts, scripts);
+  assert.deepEqual({ ...d.clock }, { ms: 1, units: 2 });
+  assert.deepEqual({ ...d.scripts }, { all: 5, files: 3 });
+  // None before the turn: none after it.
+  const e = new CodecBudget();
+  const s2 = e.snapshot();
+  e.scripts = { all: 9, files: 9 };
+  e.restore(s2);
+  assert.equal(e.scripts, null);
+});
+
 test('counted: a synchronous read counts its charges on the budget itself; one that throws counts what it charged too', () => {
   const d = new CodecBudget();
   const acct = InnerFiles.account();
