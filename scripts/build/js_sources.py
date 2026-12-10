@@ -773,9 +773,17 @@ APP_JS_FILES = [
     # nsis-installer.js — an NSIS installer's files, uninstaller and script
     # (needs inner-files.js and src/codecs/; SevenZRenderer at call time),
     # run by exe-contents.js; nsis-view.js — its script card in the PE view.
+    # inno-layouts.js — Inno Setup's record layouts per release (generated
+    # by scripts/misc/gen_inno_layouts.py); inno-installer.js — an Inno
+    # Setup installer's files, Setup program and listing (needs
+    # inno-layouts.js, inner-files.js, hashes.js and src/codecs/), run by
+    # exe-contents.js; inno-view.js — its cards in the PE view.
     'src/renderers/sevenz-sfx.js',
     'src/renderers/nsis-installer.js',
     'src/renderers/nsis-view.js',
+    'src/renderers/inno-layouts.js',
+    'src/renderers/inno-installer.js',
+    'src/renderers/inno-view.js',
     'src/exe-wrappers.js',
     'src/exe-contents.js',
     'src/renderers/exe-contents-view.js',

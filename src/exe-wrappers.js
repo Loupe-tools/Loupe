@@ -740,10 +740,10 @@ const ExeWrappers = (() => {
       if (p + 44 > size) return null;
       const ver = u32(b, p + 12);
       if (ver === 1 && crc32(b, p, p + 40) === u32(b, p + 40)) {
-        return { ver: 'version 1', total: u32(b, p + 16), off0: u32(b, p + 32), off1: u32(b, p + 36) };
+        return { ver: 'version 1', total: u32(b, p + 16), off0: u32(b, p + 32), off1: u32(b, p + 36), offExe: u32(b, p + 20), sizeExe: u32(b, p + 24), crcExe: u32(b, p + 28) };
       }
       if (ver === 2 && p + 64 <= size && crc32(b, p, p + 60) === u32(b, p + 60)) {
-        return { ver: 'version 2', total: u64(b, p + 16), off0: u64(b, p + 40), off1: u64(b, p + 48) };
+        return { ver: 'version 2', total: u64(b, p + 16), off0: u64(b, p + 40), off1: u64(b, p + 48), offExe: u64(b, p + 24), sizeExe: u32(b, p + 32), crcExe: u32(b, p + 36) };
       }
       return null;
     }
@@ -777,6 +777,10 @@ const ExeWrappers = (() => {
     const m = ascii(b, t.off0, 80).match(/^(?:My )?Inno Setup(?: Extensions)? Setup Data \(([0-9][0-9.]*[0-9])\)( \([uU]\))?/);
     if (!m) return null;
     const h = hit('inno', { version: m[1] + (m[2] ? ' (Unicode)' : '') });
+    // The table as the loader reads it, for the installer's reader
+    // (src/renderers/inno-installer.js): where the setup data, the files
+    // and the Setup program lie.
+    h.loader = { ver: t.ver, total: t.total, off0: t.off0, off1: t.off1, offExe: t.offExe || 0, sizeExe: t.sizeExe || 0, crcExe: t.crcExe || 0 };
     h.evidence.push('the loader\'s offset table (' + t.ver + (t.ver.startsWith('version') ? ', its CRC holds' : '') + ') ' + where);
     h.evidence.push('"' + m[0] + '" at byte ' + fmt(t.off0) + ', where the table says');
     const start = Math.min(t.off0, t.off1 > 0 ? t.off1 : t.off0);
