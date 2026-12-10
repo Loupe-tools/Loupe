@@ -854,13 +854,16 @@ class CabRenderer {
     f._innerFiles = parsed.files.filter(e => e && e.size > 0).map((e) => {
       const st = CabRenderer._memberStop(e);
       if (!st) {
-        return InnerFiles.entry(e.path, e.size, () => {
+        // A read is synchronous: what it charged to the decode budget,
+        // and to the clock kept on it, is counted on the budget itself
+        // (`how.account`, InnerFiles.counted).
+        return InnerFiles.entry(e.path, e.size, (how) => InnerFiles.counted(how, [[P._decodeBudget, P._decodeBudget]], () => {
           const r = this._readMember(P, e);
           if (r.data) return r.data;
           if (r.time) throw InnerFiles.stop('unpacktime', r.why);
           if (r.budget) throw InnerFiles.stop('budget', r.why);
           return null;
-        });
+        }));
       }
       if (st.damage) e.folder._needed = true;
       for (const k of Object.keys(stopped)) if (st[k]) stopped[k]++;

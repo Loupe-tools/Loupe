@@ -127,11 +127,14 @@ test('ZIP members that declare more than the per-file cap share one clock in a s
     const b = await app._innerScanOne(scan, over('b.bin'), 2, []);
     assert.equal(b.why, 'size');
     assert.equal(given.length, 1);
-    // A member that declares less is read as ever, with no clock.
+    // A member that declares less is read as ever, with no clock: only
+    // the account of what its read charges.
     let args = null;
     const plain = InnerFiles.entry('c.txt', 0, (...x) => { args = x; throw InnerFiles.stop('unreadable', 'damaged'); });
     assert.equal((await app._innerScanOne(scan, plain, 1, [])).why, 'unreadable');
-    assert.deepEqual(args, []);
+    assert.equal(args.length, 1);
+    assert.deepEqual(Object.keys(args[0]), ['account']);
+    assert.equal(args[0].account, InnerScan.accountOf(scan.findings.inner));
     // None of it: none tried.
     InnerScan.limits = () => Object.assign(limits(), { overCapMs: 0 });
     assert.equal((await app._innerScanOne(scanOf(), over('d.bin'), 1, [])).why, 'size');

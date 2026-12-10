@@ -307,6 +307,21 @@ const InnerScan = {
     return top._budgets;
   },
 
+  // What the reads of the scan's runs charged to the load's budgets (the
+  // archive budget's bytes and entries, the decode budget and its clock:
+  // `InnerFiles.account`), given to every read (`_innerTake`), kept on its
+  // state. Its own budgets (`budgetsOf`) are not counted: it sets those
+  // back itself (`restore`), and a scan that starts again has new ones.
+  // A file whose turn a stop cut short gives back what it charged
+  // (`_innerUndo`); a scan that starts again, all of it (`_innerScanAgain`).
+  accountOf(top) {
+    if (!top._account) {
+      const b = InnerScan.budgetsOf(top);
+      Object.defineProperty(top, '_account', { value: InnerFiles.account([b.archive, b.decode]), writable: true, configurable: true });
+    }
+    return top._account;
+  },
+
   // A new item for a member (`entry` a listing's entry or a waiting copy).
   item(entry) {
     return {
@@ -569,13 +584,21 @@ extendApp({
   // A scan whose copies were let go starts again: a fresh state, from the
   // container's listing. The rows the old one painted are cleared the
   // next time the view is painted (`_innerPaintAll`); its `_inner` rows
-  // go now.
+  // go now. What the old one's reads charged to the load's budgets
+  // (`accountOf`) is given back, so the new one reads its files under the
+  // budgets an undisturbed scan would have: once a run of the old one
+  // still finishing a file has returned (all its reads are then counted),
+  // and before the new one starts, which waits for that (`RUNS`).
   _innerScanAgain(f) {
     const old = f && f.inner;
     if (!old || !old._restart) return;
     const list = this._innerStoppedList();
     for (let i = list.length - 1; i >= 0; i--) if (list[i].inner === old) list.splice(i, 1);
     f.inner = InnerScan.state(Array.isArray(f._innerFiles) ? f._innerFiles.length : 0);
+    const acct = old._account || null;
+    const prev = InnerScan.RUNS.get(old);
+    if (prev) InnerScan.RUNS.set(f.inner, prev.then(() => { if (acct) acct.giveBack(); }));
+    else if (acct) acct.giveBack();
     const stale = (old._stale || []).concat(old.items.map(it => it && it.path).filter(Boolean));
     Object.defineProperty(f.inner, '_stale', { value: stale, writable: true, configurable: true });
     InnerScan.mirror(f);
@@ -872,7 +895,7 @@ extendApp({
     const top = InnerScan.top(scan);
     return {
       files: top.spent.files, bytes: top.spent.bytes, overCapMs: top.spent.overCapMs || 0,
-      limit: top.limit, budgets: InnerScan.snapshot(scan),
+      limit: top.limit, budgets: InnerScan.snapshot(scan), account: InnerScan.accountOf(top).mark(),
     };
   },
 
@@ -883,6 +906,8 @@ extendApp({
     top.spent.overCapMs = tx.overCapMs;
     top.limit = tx.limit;
     InnerScan.restore(scan, tx.budgets);
+    // What its reads charged to the load's budgets, given back.
+    InnerScan.accountOf(top).giveBack(tx.account);
   },
 
   // An analysed file pushed on its container's items: a container among
@@ -1100,8 +1125,10 @@ extendApp({
       clock = { deadline: Date.now() + left, t0: Date.now() };
     }
     try {
+      // The read's terms: the clock, and the account of what it charges.
+      const how = Object.assign(clock || {}, { account: InnerScan.accountOf(top) });
       let got;
-      try { got = await (clock ? entry.read(clock) : entry.read()); } finally {
+      try { got = await entry.read(how); } finally {
         if (clock) top.spent.overCapMs = (top.spent.overCapMs || 0) + Math.max(1, Date.now() - clock.t0);
       }
       if (scan.stopped) return null;

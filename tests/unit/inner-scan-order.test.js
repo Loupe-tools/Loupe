@@ -61,8 +61,8 @@ let scratch = null;
 // What a read with `slow: ms` costs the test's clock.
 const readCost = { fn: null };
 const entryOf = (spec, log, container, said) => {
-  const e = InnerFiles.entry(spec.name, 0, (clock) => {
-    if (log) log.push('read ' + spec.name + (clock ? ' (clock)' : ''));
+  const e = InnerFiles.entry(spec.name, 0, (how) => {
+    if (log) log.push('read ' + spec.name + (how && how.deadline ? ' (clock)' : ''));
     if (spec.slow && readCost.fn) readCost.fn(spec.slow);
     if (spec.say && container) ctx.analysisIncomplete(container, spec.say, 'read', 'medium');
     // A row its reader writes once (a cabinet's reader keeps that it said

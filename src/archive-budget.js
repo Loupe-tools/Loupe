@@ -40,6 +40,10 @@
 //   * `decoded(n)` — `n` bytes were decoded to extract members. False once
 //     the decoded bytes pass the cap (`bytesLeft` is then 0); `decodedReason`
 //     says so. Does not latch `reason`.
+//   * `lane()` — a budget that charges this one and counts what went
+//     through it (a reader's, to say what one read charged).
+//   * `giveBack({ entries, bytes })` — what a thrown-away run of the
+//     contents scan charged, given back (`epoch` counts resets).
 //   * `bytesLeft` (getter) — decoded bytes still allowed.
 //   * `exhausted` (getter) — boolean.
 //   * `reason`    (getter) — string; empty when not exhausted.
@@ -66,16 +70,40 @@
 // ════════════════════════════════════════════════════════════════════════════
 
 class ArchiveBudget {
-  constructor() {
+  /** `parent`: a lane (`lane()`), which charges the parent. */
+  constructor(parent) {
     this._entries = 0;
     this._bytes = 0;
     this._reason = '';
+    this.parent = parent instanceof ArchiveBudget ? parent : null;
+    // Goes up with each reset: what was charged before one is not given
+    // back after it (`giveBack`, InnerFiles.account).
+    this.epoch = 0;
   }
 
   reset() {
     this._entries = 0;
     this._bytes = 0;
     this._reason = '';
+    this.epoch++;
+  }
+
+  // A lane: a budget that charges this one exactly as a charge of this
+  // one would (the same caps, what is left, the same words), and counts
+  // in its own `entries` and `bytes` what went through it, so a reader can
+  // say what one read of a member charged (InnerFiles.counted).
+  lane() { return new ArchiveBudget(this); }
+
+  // `d.entries` and `d.bytes` that were charged here are given back: the
+  // contents scan's run that charged them was thrown away, and a run that
+  // starts again charges them again (src/app/app-inner-scan.js). Never
+  // below nothing. A cap latched by a listing row (`reason`) stays.
+  giveBack(d) {
+    if (!d) return;
+    const e = Number.isFinite(d.entries) && d.entries > 0 ? d.entries : 0;
+    const b = Number.isFinite(d.bytes) && d.bytes > 0 ? d.bytes : 0;
+    this._entries = Math.max(0, this._entries - e);
+    this._bytes = Math.max(0, this._bytes - b);
   }
 
   /**
@@ -91,6 +119,12 @@ class ArchiveBudget {
    *                                  row.
    */
   consume(entries, bytes) {
+    if (this.parent) {
+      const ok = this.parent.consume(entries, bytes);
+      this._entries += (entries | 0) > 0 ? (entries | 0) : 0;
+      this._bytes += Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+      return ok;
+    }
     if (this._reason) return false;       // already exhausted — short-circuit.
     const e = (entries | 0) > 0 ? (entries | 0) : 0;
     const b = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
@@ -132,6 +166,7 @@ class ArchiveBudget {
   decoded(n) {
     const b = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
     this._bytes += b;
+    if (this.parent) return this.parent.decoded(n);
     return this._bytes <= ArchiveBudget._byteCap();
   }
 
@@ -140,8 +175,9 @@ class ArchiveBudget {
     return limits.MAX_AGGREGATE_DECOMPRESSED_BYTES || (256 * 1024 * 1024);
   }
 
-  get bytesLeft() { return Math.max(0, ArchiveBudget._byteCap() - this._bytes); }
+  get bytesLeft() { return this.parent ? this.parent.bytesLeft : Math.max(0, ArchiveBudget._byteCap() - this._bytes); }
   get decodedReason() {
+    if (this.parent) return this.parent.decodedReason;
     if (this.bytesLeft > 0) return '';
     return `the archive budget of ${Math.round(ArchiveBudget._byteCap() / (1024 * 1024))} MiB decoded for the opened file and everything in it is spent`;
   }
@@ -157,8 +193,8 @@ class ArchiveBudget {
     this._reason = s.reason;
   }
 
-  get exhausted() { return !!this._reason; }
-  get reason()    { return this._reason; }
+  get exhausted() { return this.parent ? this.parent.exhausted : !!this._reason; }
+  get reason()    { return this.parent ? this.parent.reason : this._reason; }
   get entries()   { return this._entries; }
   get bytes()     { return this._bytes; }
 }

@@ -30,6 +30,17 @@
 // the member is on `InnerFiles.active`, so a reader can tell that its state
 // is still needed (`InnerFiles.holding`).
 //
+// What a read charges. A reader whose `read` charges a budget of the load
+// (the archive budget, `ArchiveBudget`; the decode budget, `CodecBudget`,
+// and the clock its top keeps) counts what each read charged when the
+// read is given `how.account` (`InnerFiles.account`; the contents scan
+// passes one per run, src/app/app-inner-scan.js): `InnerFiles.counted`
+// around the read, over a lane of its own (`budget.lane()`) or over the
+// budget itself when the read is synchronous, so the count is that read's
+// and nothing another read or load charged meanwhile. A run of the scan
+// that is thrown away gives it back. `read(how)`: `how` may also carry the
+// clock of a member marked `overCap`.
+//
 // List every member the view shows as a file, including the ones that
 // cannot be read (`InnerFiles.unreadable`): their rows then say "not
 // analysed" instead of showing nothing. A member the container's own
@@ -219,7 +230,7 @@ const InnerFiles = {
       all = all.filter(x => keep.has(x)).concat(all.filter(x => !keep.has(x)));
     }
     const out = all.slice(0, maxEntries).map(({ path, declared, entry }) => {
-      const e = InnerFiles.entry(path, 0, (clock) => InnerFiles._zipMember(entry, path, declared, agg, say, clock));
+      const e = InnerFiles.entry(path, 0, (how) => InnerFiles._zipMember(entry, path, declared, agg, say, how));
       if (declared > cap) e.overCap = true;
       return e;
     });
@@ -265,8 +276,15 @@ const InnerFiles = {
   // member is read under the scan's `clock` ({ deadline }, as
   // `readZipEntry` takes it) and what a refused read of it inflated is
   // charged to no budget, so trying it takes nothing from the members and
-  // readers that draw on one.
-  async _zipMember(entry, path, declared, agg, say, clock) {
+  // readers that draw on one. `how`: the read's terms (the clock, the
+  // account of what it charges).
+  _zipMember(entry, path, declared, agg, say, how) {
+    // Reads of a ZIP's members may run side by side: a lane for each.
+    const lane = agg && how && how.account ? agg.lane() : null;
+    return InnerFiles.counted(how, [[agg, lane]], () => InnerFiles._zipRead(entry, path, declared, lane || agg, say, how));
+  },
+
+  async _zipRead(entry, path, declared, agg, say, clock) {
     const info = {};
     const over = declared > InnerFiles.maxBytes();
     const refused = () => { if (!over && agg && info.got) agg.decoded(info.got); };
@@ -343,6 +361,94 @@ const InnerFiles = {
     if (isCode && isCode(e)) return 0;
     const x = InnerFiles._ext(e && e.path);
     return InnerFiles.CODE.test(x) ? 0 : InnerFiles.MEDIA.test(x) ? 2 : 1;
+  },
+
+  // ── What reads charged ──
+  //
+  // An account of what reads charged to the load's budgets: one per run of
+  // the contents scan. Kept per budget, and per reset of it (`epoch`): what
+  // was charged before a reset is not given back after it. `skip`: budgets
+  // not counted (the scan's own, which it sets back itself).
+  //   add(budget, d)    d: { entries, bytes } (ArchiveBudget) or
+  //                     { used, again, ms, units } (CodecBudget)
+  //   mark()            what it holds now
+  //   giveBack(since)   gives back what was added since `mark()` (all of it
+  //                     without one) and holds that mark again
+  //   of(budget)        what it holds for `budget` (for tests)
+  account(skip) {
+    const KEYS = ['entries', 'bytes', 'used', 'again', 'ms', 'units'];
+    const rows = new Map();
+    const no = new Set((skip || []).filter(Boolean));
+    const copy = (r) => ({ epoch: r.epoch, d: Object.assign({}, r.d) });
+    return {
+      add(budget, d) {
+        if (!budget || !d || no.has(budget)) return;
+        const ep = budget.epoch || 0;
+        let r = rows.get(budget);
+        if (!r || r.epoch !== ep) { r = { epoch: ep, d: {} }; rows.set(budget, r); }
+        for (const k of KEYS) if (d[k] > 0) r.d[k] = (r.d[k] || 0) + d[k];
+      },
+      mark() {
+        const m = new Map();
+        for (const [b, r] of rows) m.set(b, copy(r));
+        return m;
+      },
+      giveBack(since) {
+        for (const [b, r] of [...rows]) {
+          const s = since && since.get(b);
+          const base = s && s.epoch === r.epoch ? s.d : {};
+          const back = {};
+          let any = false;
+          for (const k of KEYS) {
+            const v = (r.d[k] || 0) - (base[k] || 0);
+            if (v > 0) { back[k] = v; any = true; }
+          }
+          if (any && (b.epoch || 0) === r.epoch && typeof b.giveBack === 'function') b.giveBack(back);
+          if (s && s.epoch === r.epoch) rows.set(b, copy(s));
+          else rows.delete(b);
+        }
+      },
+      of(budget) {
+        const r = rows.get(budget);
+        return r && (budget.epoch || 0) === r.epoch ? Object.assign({}, r.d) : {};
+      },
+    };
+  },
+
+  // What `b` has been charged so far, as an account counts it.
+  _tally(b) {
+    if (!b) return null;
+    if (typeof b.decoded === 'function') return { entries: b.entries || 0, bytes: b.bytes || 0 };
+    const c = b.clock || null;
+    return { used: b.used || 0, again: b.again || 0, ms: c ? c.ms || 0 : 0, units: c ? c.units || 0 : 0 };
+  },
+
+  // `work()` (a read; its value or a Promise of it), adding to
+  // `how.account` what it charged: for each [budget, via] of `pairs`, what
+  // `via` (a lane of `budget` that nothing else charges meanwhile, or
+  // `budget` itself when `work` is synchronous) was charged while it ran,
+  // counted against `budget`. A budget reset meanwhile counts nothing:
+  // what of it came before the reset is not known.
+  counted(how, pairs, work) {
+    const acct = how && how.account;
+    const on = acct ? (pairs || []).filter(p => p && p[0] && p[1]) : [];
+    if (!on.length) return work();
+    const before = on.map(([b, via]) => [b.epoch || 0, InnerFiles._tally(via)]);
+    const add = () => {
+      on.forEach(([b, via], i) => {
+        if ((b.epoch || 0) !== before[i][0]) return;
+        const a = InnerFiles._tally(via), z = before[i][1], d = {};
+        for (const k of Object.keys(a)) d[k] = a[k] - z[k];
+        acct.add(b, d);
+      });
+    };
+    let out;
+    try { out = work(); } catch (e) { add(); throw e; }
+    if (out && typeof out.then === 'function') {
+      return out.then((v) => { add(); return v; }, (e) => { add(); throw e; });
+    }
+    add();
+    return out;
   },
 
   // The largest member the contents scan will extract.

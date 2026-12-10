@@ -1060,6 +1060,11 @@ const NsisInstaller = (() => {
       this.findings = ctx.findings || null;
       this.archiveBudget = ctx.archiveBudget || null;
       this.decodeBudget = ctx.decodeBudget || null;
+      // What its reads charge goes through lanes of its own, so what each
+      // read charged is known (`read`, InnerFiles.counted): reads are one
+      // at a time, and only this payload's charge these.
+      this.archiveLane = this.archiveBudget && typeof this.archiveBudget.lane === 'function' ? this.archiveBudget.lane() : null;
+      this.decodeLane = this.decodeBudget && typeof this.decodeBudget.lane === 'function' ? this.decodeBudget.lane() : null;
       // The solid stream's decoder: { s, pos, timer, …, and where its
       // items are as `_pass` reads them: ln, lw (a length word's bytes so
       // far), ip (the item's start), left (its bytes still to come), un (no
@@ -1097,7 +1102,7 @@ const NsisInstaller = (() => {
     // be larger.
     opts(deadline, out) {
       const max = lim('DECODE_MAX_WINDOW', 128 * 1024 * 1024);
-      return { budget: this.decodeBudget, deadline, maxWindow: out > 0 ? Math.min(max, Math.max(4096, out)) : max, yields: true };
+      return { budget: this.decodeLane || this.decodeBudget, deadline, maxWindow: out > 0 ? Math.min(max, Math.max(4096, out)) : max, yields: true };
     }
 
     drop() {
@@ -1122,7 +1127,11 @@ const NsisInstaller = (() => {
       if (r.timer && typeof r.timer.unref === 'function') r.timer.unref();
     }
 
-    read(item, path, cap) { return serial(() => this._read(item, path, cap)); }
+    // `how`: the read's terms (InnerFiles: the account of what it charges).
+    read(item, path, cap, how) {
+      return serial(() => InnerFiles.counted(how, [[this.archiveBudget, this.archiveLane], [this.decodeBudget, this.decodeLane]],
+        () => this._read(item, path, cap)));
+    }
 
     // A stop of the check of a stream's end: damage said as damage, a
     // limit as not checked.
@@ -1259,7 +1268,8 @@ const NsisInstaller = (() => {
 
     // Charged to the archive budget as it is handed to the analysis.
     _hand(out, path) {
-      const agg = this.archiveBudget && typeof this.archiveBudget.decoded === 'function' ? this.archiveBudget : null;
+      const agg0 = this.archiveLane || this.archiveBudget;
+      const agg = agg0 && typeof agg0.decoded === 'function' ? agg0 : null;
       if (agg && agg.bytesLeft < out.length) {
         throw this.fail('limit', 'the archive budget for files unpacked from the opened file has ' + fmt(Math.max(0, agg.bytesLeft)) + ' bytes left; this file is ' + fmt(out.length) + ' bytes', path, 'limit');
       }
@@ -1723,7 +1733,7 @@ const NsisInstaller = (() => {
         }
         claimBlock(first);
       }
-      const e = InnerFiles.entry(path, size, () => pay.read(it, path));
+      const e = InnerFiles.entry(path, size, (how) => pay.read(it, path, undefined, how));
       e.owner = pay;
       e.nsis = f.kind;
       if (f.kind === 'uninstaller') e.kind = 'pe';
@@ -1746,7 +1756,7 @@ const NsisInstaller = (() => {
           extra++;
           const path = '[NSIS data at ' + fmt(off) + ']';
           const it = { off, key: 'unnamed:' + off };
-          const e = InnerFiles.entry(path, (w & 0x80000000) ? 0 : len, () => pay.read(it, path));
+          const e = InnerFiles.entry(path, (w & 0x80000000) ? 0 : len, (how) => pay.read(it, path, undefined, how));
           e.owner = pay;
           e.nsis = 'unnamed';
           out.members.push(e);

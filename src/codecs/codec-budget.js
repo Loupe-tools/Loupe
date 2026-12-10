@@ -98,9 +98,40 @@ class CodecBudget {
     // Of `used`, what readers decoded a second time (a 7z folder started
     // over): a stop for this budget says it.
     this.again = 0;
+    // Goes up with each reset: what was charged before one is not given
+    // back after it (`giveBack`, InnerFiles.account).
+    this.epoch = 0;
   }
 
-  reset() { this.used = 0; this.clock = null; this.scripts = null; this.again = 0; }
+  reset() { this.used = 0; this.clock = null; this.scripts = null; this.again = 0; this.epoch++; }
+
+  // A lane: a budget of a reader's own over this one, with no limit of
+  // its own, so it stops where this one does and says what this one says,
+  // and the clocks kept at the top of the chain are this one's. It counts
+  // in its own `used` (and `again`) what went through it, so a reader
+  // that keeps a decoder between reads can say what each read charged
+  // (InnerFiles.counted).
+  lane() { return new CodecBudget(Number.MAX_SAFE_INTEGER, { parent: this }); }
+
+  // What a run of the contents scan charged here is given back, when that
+  // run is thrown away and one that starts again charges it again
+  // (src/app/app-inner-scan.js): `d.used` up the chain, as `charge`
+  // charged it, `d.again` of it here, and `d.ms` and `d.units` off the
+  // clock at the top of the chain. Never below nothing.
+  giveBack(d) {
+    if (!d) return;
+    const pos = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+    this.again = Math.max(0, (this.again || 0) - pos(d.again));
+    let top = this;
+    for (let b = this; b; b = b.parent) {
+      b.used = Math.max(0, b.used - pos(d.used));
+      top = b;
+    }
+    if (top.clock && (pos(d.ms) || pos(d.units))) {
+      top.clock.ms = Math.max(0, (top.clock.ms || 0) - pos(d.ms));
+      top.clock.units = Math.max(0, (top.clock.units || 0) - pos(d.units));
+    }
+  }
 
   // What it has spent, and that again: a file of the contents scan whose
   // analysis a stop cut short is analysed again, on resume, under what
