@@ -1340,9 +1340,13 @@ const ScriptEval = (() => {
       for (const [fk, f] of this.files) {
         if (++n > FILES_MAX) break;
         this.b.work(fk.length);
-        const i = k.indexOf(fk);
-        // (The whole path: not one that runs on into a longer name.)
-        if (i >= 0 && !/[\w.\-]/.test(k[i + fk.length] || '')) this.ranFile(f, sink, ei, when);
+        // (The whole path: not one that runs on into a longer name, nor
+        // the end of a longer path, `a.exe` in `C:\x\a.exe`.)
+        let i = k.indexOf(fk), n2 = 0;
+        while (i >= 0 && n2++ < 64) {
+          if (!/[\w.\-]/.test(k[i + fk.length] || '') && !/[^\s"'=,;(&|>]/.test(k[i - 1] || ' ')) { this.ranFile(f, sink, ei, when); break; }
+          i = k.indexOf(fk, i + 1);
+        }
       }
     }
 

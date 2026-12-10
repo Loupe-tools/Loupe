@@ -356,3 +356,10 @@ test('a decoder keyed on a registry value says it needs that value', async () =>
   const all = await scan(src);
   assert.ok(all.some(x => x && x.encoding === 'script-behaviour'));
 });
+
+test('a file is matched by its whole path: not the end of a longer one, not the start of a longer name', () => {
+  const head = XHR + "var s = new ActiveXObject('ADODB.Stream'); s.Open(); s.Type = 1; s.Write(x.responseBody); s.SaveToFile('a.exe', 2);\n";
+  assert.equal(run(head + "new ActiveXObject('WScript.Shell').Run('C:\\\\x\\\\a.exe');").said.length, 0);
+  assert.equal(run(head + "new ActiveXObject('WScript.Shell').Run('a.exe.bak');").said.length, 0);
+  assert.equal(run(head + "new ActiveXObject('WScript.Shell').Run('cmd /c \"a.exe\"');").said.length, 1);
+});
