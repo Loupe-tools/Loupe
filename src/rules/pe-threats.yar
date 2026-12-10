@@ -267,10 +267,8 @@ rule PE_AutoIT_Compiled {
         category = "execution"
         mitre       = "T1059"
     strings:
-        $au3_1 = "AU3!" ascii
-        $au3_2 = "AutoIt" ascii wide
-        $au3_3 = "AutoIt3" ascii wide
-        $au3_4 = "#AutoIt3Wrapper" ascii
+        $au3_1 = { A3 48 4B BE 98 6C 4A A9 99 4C 53 0A 86 D6 48 7D }
+        $au3_2 = "AutoIt v3 Script" wide
     condition:
         uint16(0) == 0x5A4D and any of them
 }
