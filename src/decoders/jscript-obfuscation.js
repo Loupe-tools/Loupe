@@ -3703,8 +3703,9 @@ const JsEval = (() => {
           return;
         }
         // (A write through a value not known: not followed. It may be
-        // `null`: the write may throw.)
-        if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.mayThrow(); this.convMaybe(k); return; }
+        // `null`, unless it is an object whose state only is lost: the
+        // write may throw.)
+        if (isUnk(o)) { if (!lostObj(o)) { this.unfollowed++; this.mayThrow(); } this.convMaybe(k); return; }
         this.setProp(o, k, v);
       }
     }
