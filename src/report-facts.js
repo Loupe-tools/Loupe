@@ -1008,7 +1008,9 @@ const ReportFacts = (() => {
   // resolved: a part not known is written `…` or by what it stands for
   // (`%TEMP%`, `[one of: …]`).
   const RUN_KIND = Object.freeze({ net: 'request', exec: 'runs a command', write: 'writes a file', read: 'reads a file', registry: 'registry', load: 'loads code', env: 'environment' });
-  const RUN_WHEN = Object.freeze({ runs: 'yes', may: 'maybe (on a path not known to run)', uncalled: 'not seen (a function nothing calls)' });
+  // (Where the evaluation found a call: reached, whatever conditions lie
+  // on the way, or in a function nothing was seen to call.)
+  const RUN_WHEN = Object.freeze({ reached: 'reached', uncalled: 'in a function nothing calls' });
   function usedText(u) {
     const file = u.file ? String(u.file) : '';
     // (How the value got there: itself, decoded by the script, computed
@@ -1020,11 +1022,11 @@ const ReportFacts = (() => {
     else {
       switch (u.sink) {
         case 'write': t = how + 'saved to ' + file; break;
-        // (Run by the script itself: as a command, or saved to a file it
-        // starts; handed to another program: a file it opens, a command
-        // line that names the file or holds the value.)
-        case 'exec': t = u.as === 'file' ? how + 'saved to ' + file + ' and run' : u.as === 'open' ? how + 'saved to ' + file + ' and opened'
-          : u.as === 'named' ? how + 'saved to ' + file + ', named in a command line of ' + String(u.by || '') : u.as === 'line' ? how + 'in a command line of ' + String(u.by || '')
+        // (The script's own calls, as written: run as a command, saved
+        // to a file it then starts, saved to a file whose path a command
+        // line it starts contains, in a command line it starts.)
+        case 'exec': t = u.as === 'file' ? how + 'saved to ' + file + ', which the script then starts' + (typeof u.verb === 'string' ? ' with the verb ' + u.verb : '')
+          : u.as === 'named' ? how + 'saved to ' + file + ', whose path a command line of ' + String(u.by || '') + ' contains' : u.as === 'line' ? how + 'in a command line of ' + String(u.by || '')
             : how + 'run as a command'; break;
         case 'eval': t = how + 'run as code'; break;
         case 'net': t = how + 'sent in another request'; break;
@@ -1032,8 +1034,7 @@ const ReportFacts = (() => {
         default: t = String(u.sink || '');
       }
     }
-    if (u.uncalled) return t + ' (in a function nothing calls)';
-    return u.may ? 'maybe ' + t : u.onAnswer ? t + ', depending on the answer' : t;
+    return u.uncalled ? t + ' (in a function nothing calls)' : t;
   }
   function scriptRun(out, f) {
     const found = arr(f.scriptBehaviour).filter(b => b && typeof b === 'object' && (arr(b.effects).length || arr(b.needs).length)).slice(0, 4);
@@ -1043,7 +1044,7 @@ const ReportFacts = (() => {
       const effects = arr(b.effects);
       const needs = arr(b.needs);
       const askOf = new Map(needs.map(n => [n.id, n.ask]));
-      out.table('script.behaviour' + sfx, 'Behaviour' + ttl, ['What', 'Call', 'Arguments', 'Runs', 'Holds or uses'], effects.map(e => [
+      out.table('script.behaviour' + sfx, 'Behaviour' + ttl, ['What', 'Call', 'Arguments', 'Where', 'Holds or uses'], effects.map(e => [
         RUN_KIND[e.kind] || str(e.kind), str(e.api), arr(e.args).map(String).join(' · ') || null, RUN_WHEN[e.when] || str(e.when),
         e.content ? String(e.content) : arr(e.from).length ? 'uses ' + arr(e.from).map(id => askOf.get(id) || id).join('; ') : null,
       ]));
