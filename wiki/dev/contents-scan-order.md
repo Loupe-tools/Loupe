@@ -54,7 +54,8 @@ What waits is bytes, never a listing. In a nested container's turn its members a
 - For each analysis the scan puts loans of its budgets on the App (`loan()`), never the budgets. A file opened or drilled into meanwhile cuts them (`_innerLoansEnd`): it gets budgets of its own, and the file under analysis is analysed again.
 - The scan lends only if no load has started since it last passed its gate. A file opened while it reads the next file to analyse finds no loan; that analysis is not started and is done again, as if cut (`_innerLend`).
 - No loan is on the App while a load is pending: from the call of `_loadFile` until it settles, however it ends (`_innerLoadStart`). The gate waits until none is, and the lend refuses meanwhile.
-- Either way, a file left and come back to ends with the result of an undisturbed scan.
+- Either way, a file left and come back to ends with the result of an undisturbed scan, as far as the page's budgets allow.
+- The page's two budgets are one object each for every opened file (`_resetNavStack` resets them in place): what another file's load and scan charge them is gone for the first file's own reads.
 - A stopped run still finishing a file starts no worker job, and a new run of the same scan waits for it (`InnerScan.RUNS`).
 
 ## Which listers rank their members
