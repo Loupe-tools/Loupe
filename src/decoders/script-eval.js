@@ -1131,11 +1131,23 @@ const ScriptEval = (() => {
   // Files past FILES_MAX that hold a value from outside: their paths are
   // kept, at most LOST_MAX of them and LOST_TEXT characters, so a start of
   // the same path text is still linked to them ("a file that is not
-  // listed"); past those, not even that (`more.lostPaths`).
+  // listed"); past those, not even that (`more.lostPaths`). Each keeps
+  // which answers it holds, LOST_IDS of them at most; past those, it
+  // holds "an answer that is not listed" (`World.unlisted`).
   const LOST_MAX = 4096;
   const LOST_TEXT = 256 * 1024;
-  const LOST_FILE = Object.freeze({ st: true, lost: true, path: 'a file that is not listed', o: null, bytes: null, text: null });
+  const LOST_IDS = 4;
+  const LOST_PATH = 'a file that is not listed';
   const UNKNOWN_TEXT = '\u2026';
+  // A path's key (`World.key`): known text with the characters U+0000 to
+  // U+0003 written as U+0003 and a digit (`keyText`); a part not known as
+  // a mark, U+0001, which value it is, U+0002 (`idKey`); in a command
+  // line, a part that is no value known, U+0000 (`named`). No text the
+  // script writes reads as a mark or as a part not known.
+  const KEY_OPEN = '\u0001', KEY_CLOSE = '\u0002', KEY_NONE = '\u0000';
+  const keyText = (s) => (/[\u0000-\u0003]/.test(s) ? s.replace(/[\u0000-\u0003]/g, (c) => '\u0003' + c.charCodeAt(0)) : s);
+  // (A key with a mark in it: a file it may name is any of a few.)
+  const vagueKey = (k) => k.includes(KEY_OPEN) || k.includes(KEY_CLOSE);
   const Q_RANK = Object.freeze({ dep: 0, comp: 1, dec: 2, raw: 3 });
   const rankOf = (x) => Q_RANK[x.q] * 2 + (x.may ? 0 : 1);
 
@@ -1255,7 +1267,6 @@ const ScriptEval = (() => {
       // Files past FILES_MAX that hold a value from outside: where it came
       // from, for a file that is not listed (`file`); how many paths of
       // theirs are kept, and their characters (LOST_MAX).
-      this.lostFiles = null;
       this.lostN = 0;
       this.lostChars = 0;
     }
@@ -1435,10 +1446,14 @@ const ScriptEval = (() => {
     // Windows resolves a path is read (`.` and `..`, a name's trailing
     // dots and blanks, doubled separators, quotes, the current folder):
     // two different texts are two files.
+    //
+    // A part not known stands in the key as a mark (`idKey`) between
+    // characters no known text holds there (`keyText`): text the script
+    // wrote can never read as one.
     key(pieces) {
       let k = '';
       for (const p of pieces || []) {
-        if (typeof p === 'string') { k += p; continue; }
+        if (typeof p === 'string') { k += keyText(p); continue; }
         const id = this.idKey(p);
         if (id === null) return null;
         k += id;
@@ -1453,8 +1468,8 @@ const ScriptEval = (() => {
     // evaluator's: the same value read twice).
     idKey(p) {
       const os = p.o || [];
-      if (os.length === 1 && os[0].raw && !os[0].may) return '\u0000' + os[0].id + '\u0000';
-      return p.id ? '\u0000#' + p.id + '\u0000' : null;
+      if (os.length === 1 && os[0].raw && !os[0].may) return KEY_OPEN + keyText(String(os[0].id)) + KEY_CLOSE;
+      return p.id ? KEY_OPEN + '#' + p.id + KEY_CLOSE : null;
     }
 
     // Origins anywhere in the pieces.
@@ -1542,9 +1557,9 @@ const ScriptEval = (() => {
     }
 
     // `{ states, may }` of what a file kept may be (`file`). (One past
-    // FILES_MAX: what any file past it may hold.)
+    // FILES_MAX: the answers it holds, `putKey`.)
     statesOf(all) {
-      const states = all.filter(x => x && x.st).map(x => (x.lost ? { st: true, path: x.path, o: this.lostFiles ? this.maybe(this.lostFiles) : null, bytes: null, text: null } : x));
+      const states = all.filter(x => x && x.st);
       return { states, may: states.length !== all.length || states.length > 1 };
     }
 
@@ -1582,15 +1597,16 @@ const ScriptEval = (() => {
       if (g && g.every(x => x === undefined) && !this.room1(st && st.o ? 'file:out' : 'file:own', FILES_MAX)) {
         this.more.files++;
         if (st && st.o) {
-          this.lostFiles = this.union(this.lostFiles, st.o);
-          // (Its path kept, as a file that is not listed, `LOST_FILE`.)
+          // (Its path kept, as a file that is not listed, and the answers
+          // it holds: a few, or one that is not listed.)
           if (this.lostN < LOST_MAX && this.lostChars + k.length <= LOST_TEXT) {
             this.lostN++;
             this.lostChars += k.length;
             this.b.work(k.length);
-            this.b.hold(k.length * 2 + 64);
-            this.fs.set(k, LOST_FILE);
-            if (k.includes('\u0000')) this.vague.add(k);
+            this.b.hold(k.length * 2 + 128);
+            const os = st.o.length <= LOST_IDS ? st.o : [this.unlisted('net')].filter(Boolean);
+            this.fs.set(k, Object.freeze({ st: true, lost: true, path: LOST_PATH, o: os.length ? os : null, bytes: null, text: null }));
+            if (vagueKey(k)) this.vague.add(k);
           } else this.more.lostPaths = (this.more.lostPaths || 0) + 1;
         }
         return;
@@ -1600,7 +1616,7 @@ const ScriptEval = (() => {
       // its own, may now hold something else.)
       for (const fk of this.alikeKeys(k)) this.maybeSet(fk, { st: true, path: this.pathOf(fk), o: null, bytes: null, text: null });
       this.fs.set(k, st);
-      if (k.includes('\u0000')) this.vague.add(k);
+      if (vagueKey(k)) this.vague.add(k);
     }
 
     // The keys of files kept that `k` may name too, not itself: one of
@@ -1609,7 +1625,7 @@ const ScriptEval = (() => {
     // reads it).
     alikeKeys(k) {
       const out = [];
-      const all = k.includes('\u0000') ? Array.from(this.fs.keys()) : Array.from(this.vague);
+      const all = vagueKey(k) ? Array.from(this.fs.keys()) : Array.from(this.vague);
       // (A step a file looked at.)
       this.b.tick(1 + all.length);
       const name = (x) => x.slice(x.lastIndexOf('\\') + 1);
@@ -1617,7 +1633,7 @@ const ScriptEval = (() => {
       for (const fk of all) {
         if (fk === k) continue;
         const nf = name(fk);
-        if (!nk.includes('\u0000') && !nf.includes('\u0000')) {
+        if (!vagueKey(nk) && !vagueKey(nf)) {
           if (/[*?]/.test(nk) ? nk.length <= 256 && nf.length <= 512 && !globMatch(nk, nf) : nk !== nf) continue;
         }
         const g = this.fs.get(fk);
@@ -1653,8 +1669,8 @@ const ScriptEval = (() => {
       const gone = (fk, sure) => { if (sure && !may) this.fs.set(fk, null); else this.maybeSet(fk, null); };
       if (k === null) { const all = Array.from(this.fs.keys()); this.b.tick(1 + all.length); for (const fk of all) gone(fk, false); return; }
       if (tree) {
-        for (const [fk] of this.under(k)) gone(fk, !k.includes('\u0000'));
-        if (k.includes('\u0000')) { const all = Array.from(this.fs.keys()); this.b.tick(1 + all.length); for (const fk of all) gone(fk, false); }
+        for (const [fk] of this.under(k)) gone(fk, !vagueKey(k));
+        if (vagueKey(k)) { const all = Array.from(this.fs.keys()); this.b.tick(1 + all.length); for (const fk of all) gone(fk, false); }
         return;
       }
       for (const fk of this.alikeKeys(k)) gone(fk, false);
@@ -1827,10 +1843,10 @@ const ScriptEval = (() => {
       if (!pieces.length) return;
       let t = '';
       for (const p of pieces) {
-        if (typeof p === 'string') t += p;
+        if (typeof p === 'string') t += keyText(p);
         // (A value that names a file, `GetFile(p).ShortPath`: that file.)
         else if (p.o && p.o.length === 1 && p.o[0].kind === 'ref' && p.o[0].raw && typeof p.o[0].file === 'string') t += p.o[0].file;
-        else { const id = this.idKey(p); t += id === null ? '\u0001' : id; }
+        else { const id = this.idKey(p); t += id === null ? KEY_NONE : id; }
         if (t.length > 4 * ARG_CHARS) break;
       }
       t = upcase(t).replace(/\//g, '\\');
@@ -1959,9 +1975,11 @@ const ScriptEval = (() => {
         const tail = ' (' + api + ')';
         const as = u.sink === 'eval' ? 'code' : u.as;
         const prog = String(u.by || UNKNOWN_TEXT), line = String(u.line || UNKNOWN_TEXT);
+        // (The saved path shown as the line is, `shown`.)
+        const file = shown(String(u.file || UNKNOWN_TEXT), LINE_CHARS);
         let text;
-        if (as === 'file') text = subj + ' is ' + dec + 'saved to ' + u.file + '; the script then starts ' + prog + (u.verb !== undefined ? ' with the verb ' + (u.verb || '""') : '') + tail;
-        else if (as === 'named') text = subj + ' is ' + dec + 'saved to ' + u.file + '; the script then starts ' + prog + ' with a command line that contains that path: ' + line + tail;
+        if (as === 'file') text = subj + ' is ' + dec + 'saved to ' + file + '; the script then starts ' + prog + (u.verb !== undefined ? ' with the verb ' + (u.verb || '""') : '') + tail;
+        else if (as === 'named') text = subj + ' is ' + dec + 'saved to ' + file + '; the script then starts ' + prog + ' with a command line that contains that path: ' + line + tail;
         else if (as === 'line') text = 'the script starts ' + prog + ' with a command line that holds ' + subj + (dec ? ', decoded by this script' : '') + ': ' + line + tail;
         else text = subj + ' is ' + dec + (as === 'code' ? 'run as code' : 'run as a command') + tail;
         if (out.some(s => s.text === text)) continue;
