@@ -187,6 +187,10 @@ test('a view hidden before its load settled is not kept: shown again it loads ag
   const g = hold('A.zip');
   const a = app._loadFile(fileOf('A.zip'));
   await tick();
+  // A Timeline kept under it (a file opened from its verdict strip) goes
+  // with the view.
+  let destroyed = 0;
+  app._navStack.push({ findings: null, timeline: { view: { destroy() { destroyed++; } } } });
   const b = app._loadFile(fileOf('B.zip'));
   await b;
   const B = listed.get('B.zip');
@@ -197,6 +201,7 @@ test('a view hidden before its load settled is not kept: shown again it loads ag
   same(listed.get('A.zip'), B, 'the late reader of A took what the App held');
   const eA = app.workspace.entries.find(e => e.name === 'A.zip');
   assert.equal(eA.view, null);
+  assert.equal(destroyed, 1);
   listed.delete('A.zip');
   app._switchWorkspaceEntry(eA.id);
   await settled(app);

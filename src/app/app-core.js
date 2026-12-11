@@ -1575,10 +1575,12 @@ class App {
   //     is a file of its own (`_restoreNavFrame`).
   //   * A workspace entry's kept view keeps its load's budgets
   //     (`_stashShownEntry`), and showing it again puts them back
-  //     (`_switchWorkspaceEntry`). They go with the view: a closed or
-  //     evicted entry, or one whose view was dropped, is loaded again as a
-  //     top-level load.
-  //   * Nothing shown (closed, cleared): new ones that are no file's.
+  //     (`_switchWorkspaceEntry`). They go with the view: a removed or
+  //     evicted entry's go with it, and an entry whose view was dropped is
+  //     loaded again as a top-level load. A view hidden before its own load
+  //     settled is not kept (a reader of that load may have taken the
+  //     newer load's budgets): it is loaded again too.
+  //   * Nothing shown (✕, cleared): new ones that are no file's.
   //
   // So, whenever no load is pending, the App holds the budgets of what is
   // shown, and no file's reads are charged to another file's budgets. The

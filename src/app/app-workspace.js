@@ -298,6 +298,9 @@ extendApp({
     // again, the entry is loaded again, on budgets of its own.
     if ((WORKSPACE_LOADS.get(e) || 0) > 0) {
       LoupeWorkspace.dropView(ws, e);
+      // Its frames go with it, as a dropped snapshot's do (a Timeline kept
+      // under a file opened from it).
+      this._disposeWorkspaceView({ navStack: Array.isArray(this._navStack) ? this._navStack.slice() : [] });
       this._renderWorkspaceBar();
       return;
     }
