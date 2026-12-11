@@ -678,8 +678,13 @@ const ScratchRecipe = (() => {
   // key and value, a scope's text, each splice's text) and byte array (a
   // replaced input of bytes, a parameter of bytes), and 16 bytes for any
   // other value or object. Nothing is shared between entries in the
-  // count, so it is never under what they hold. Past either bound the
-  // oldest entries go. An entry that does not fit alone is not kept, and
+  // count, so it is never under what they hold. A new change, and a
+  // redo, keep their entry by dropping the oldest entries of `past` past
+  // either bound: one for one past HISTORY_MAX (the history is of the
+  // last 100 changes), and those the byte budget drops are counted
+  // (`dropped`) for the view to say. An undo drops no entry of `past`:
+  // its redo entry is kept only when it fits beside all the history
+  // holds (see `step`). An entry that does not fit alone is not kept, and
   // then neither is any entry before it (undoing one of them would undo
   // the change that was not kept with it): `record` says so (`kept:
   // false`), and the change is made all the same. An undo or a redo
@@ -770,12 +775,18 @@ const ScratchRecipe = (() => {
 
   const total = (h) => h.past.length + h.future.length;
 
-  // Drop the oldest entries of `past` until both bounds hold. False when
-  // they do not hold with `past` empty.
-  function trim(h) {
+  // Drop the oldest entries of `past`, all but the newest `keep`, until
+  // both bounds hold. Returns how many the byte budget dropped: those
+  // the bound of entries drops first (one for one) are not counted, and
+  // only then do entries go for the bytes. Dropping by both in one loop
+  // would drop the same entries; this tells the two apart.
+  function trim(h, keep) {
+    const k = keep || 0;
     const max = HISTORY_BYTES();
-    while ((h.bytes > max || total(h) > HISTORY_MAX) && h.past.length) h.bytes -= h.past.shift().bytes;
-    return h.bytes <= max && total(h) <= HISTORY_MAX;
+    while (total(h) > HISTORY_MAX && h.past.length > k) h.bytes -= h.past.shift().bytes;
+    let dropped = 0;
+    while (h.bytes > max && h.past.length > k) { h.bytes -= h.past.shift().bytes; dropped++; }
+    return dropped;
   }
 
   function clear(h) {
@@ -787,13 +798,15 @@ const ScratchRecipe = (() => {
   // Record the recipe as it is, before a change: `opts.about` (the id of
   // the step it is about), `opts.at` (the place without it), `opts.input`
   // (the change replaces the input whole), `opts.burst` (see above).
-  // Returns { kept, joined, entry }: `kept` false when the entry does
-  // not fit the bounds even alone, and the history is then empty.
+  // Returns { kept, joined, entry, dropped }: `kept` false when the
+  // entry does not fit the bounds even alone, and the history is then
+  // empty; `dropped`, how many of the oldest entries the byte budget
+  // made go to keep it.
   function record(h, recipe, label, opts) {
     const o = opts || {};
     for (const e of h.future) h.bytes -= e.bytes;
     h.future.length = 0;
-    if (o.burst != null && h.burst === o.burst && h.past.length) return { kept: true, joined: true, entry: h.past[h.past.length - 1] };
+    if (o.burst != null && h.burst === o.burst && h.past.length) return { kept: true, joined: true, entry: h.past[h.past.length - 1], dropped: 0 };
     h.burst = o.burst == null ? null : o.burst;
     let e;
     try {
@@ -804,26 +817,29 @@ const ScratchRecipe = (() => {
     if (!e || e.bytes > HISTORY_BYTES()) {
       clear(h);
       h.burst = null;
-      return { kept: false, joined: false, entry: null };
+      return { kept: false, joined: false, entry: null, dropped: 0 };
     }
     h.past.push(e);
     h.bytes += e.bytes;
-    trim(h);
-    return { kept: true, joined: false, entry: e };
+    const dropped = trim(h, 1);
+    return { kept: true, joined: false, entry: e, dropped };
   }
 
   // Move the newest entry of `from` to `to`, by way of the recipe: the
   // entry's steps go into the recipe and the recipe's steps, as they
   // were, become the entry pushed on `to`. Returns null when `from` is
-  // empty, else { label, about, at, input, kept, lost } (`kept` false:
-  // the entry for `to` could not be kept, and neither could the `lost`
-  // entries of `to` behind it, which cannot be reached without it).
+  // empty, else { label, about, at, input, kept, lost, dropped } (`kept`
+  // false: the entry for `to` could not be kept, and neither could the
+  // `lost` entries of `to` behind it, which cannot be reached without
+  // it; `dropped`: the oldest entries of `past` the byte budget made go
+  // on a redo).
   //
-  // Room is made only for an entry that is kept. The entry is kept when
-  // it fits beside every entry of `future` (on an undo, the redo entries
-  // behind it; on a redo, the other side), and then the oldest entries
-  // of `past` go, as for `record`, until the bounds hold. Otherwise it
-  // goes with all of `to`, and nothing of `from` goes.
+  // An undo costs no undo entry: its redo entry is kept only when it
+  // fits beside every entry the history holds (the undo entries left
+  // and the redo entries). A redo keeps its undo entry when it fits
+  // beside every redo entry left, and then the oldest entries of `past`
+  // go, as for `record`, until the bounds hold. An entry not kept goes
+  // with all of `to`, and nothing of `from` goes.
   function step(h, recipe, from, to) {
     h.burst = null;
     const e = from.pop();
@@ -836,16 +852,17 @@ const ScratchRecipe = (() => {
       back = null;
     }
     restore(recipe, e);
-    const out = { label: e.label, about: e.about, at: e.at, input: 'input' in e, kept: true, lost: 0 };
-    const max = HISTORY_BYTES();
-    let fixed = back ? back.bytes : 0;
-    for (const x of h.future) fixed += x.bytes;
-    if (back && fixed <= max && h.future.length + 1 <= HISTORY_MAX) {
+    const out = { label: e.label, about: e.about, at: e.at, input: 'input' in e, kept: true, lost: 0, dropped: 0 };
+    const undoing = to === h.future;
+    // What must fit beside `back`: on an undo all the history holds, on
+    // a redo the redo entries left (the undo entries below may go).
+    let fixed = 0, count = 0;
+    if (undoing) { fixed = h.bytes; count = total(h); } else { for (const x of h.future) fixed += x.bytes; count = h.future.length; }
+    if (back && fixed + back.bytes <= HISTORY_BYTES() && count + 1 <= HISTORY_MAX) {
       to.push(back);
       h.bytes += back.bytes;
       // Only entries of `past` below `back` go: what is left fits.
-      const keep = to === h.past ? 1 : 0;
-      while ((h.bytes > max || total(h) > HISTORY_MAX) && h.past.length > keep) h.bytes -= h.past.shift().bytes;
+      if (!undoing) out.dropped = trim(h, 1);
       return out;
     }
     out.kept = false;

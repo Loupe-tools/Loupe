@@ -1974,7 +1974,8 @@ extendApp({
   // ScratchRecipe.record for `opts`). Returns the new entry, or null when
   // the change joined the one before it (a burst) or was not kept. One
   // the history cannot hold is still made, and the analyst is told that
-  // it cannot be undone.
+  // it cannot be undone; so are the oldest changes the byte budget made
+  // go to keep it (the bound of entries drops one for one, unsaid).
   _scratchMark(s, label, opts) {
     if (!s.hist) return null;
     if (s.histMsg) {
@@ -1986,9 +1987,18 @@ extendApp({
       const msg = 'This change is too large for the undo history (' + label + '): it cannot be undone, nor can the changes before it.';
       this._scratchStatus(s, msg);
       this._toast(msg, 'info');
+    } else if (res.dropped) {
+      const msg = 'To keep this change (' + label + ') in the undo history, ' + this._scratchDroppedText(res.dropped);
+      this._scratchStatus(s, msg);
+      this._toast(msg, 'info');
     }
     this._scratchHistButtons(s);
     return res.kept && !res.joined ? res.entry : null;
+  },
+
+  // What the byte budget of the history made go to keep a change.
+  _scratchDroppedText(n) {
+    return (n === 1 ? 'the oldest change went: it' : 'the ' + n + ' oldest changes went: they') + ' can no longer be undone.';
   },
 
   // A hand edit of step `st` from `was` to `text`: an entry for each new
@@ -2060,6 +2070,10 @@ extendApp({
       const n = done.lost || 0;
       msg += ' It is too large to keep for ' + (redo ? 'undo' : 'redo') + ': it cannot be ' + (redo ? 'undone' : 'redone') +
         (n ? ', nor can the ' + (n === 1 ? 'change ' : n + ' changes ') + (redo ? 'before' : 'after') + ' it' : '') + '.';
+      this._toast(msg, 'info');
+    } else if (done.dropped) {
+      // A redo kept its undo entry by dropping the oldest (an undo never does).
+      msg += ' To keep it for undo, ' + this._scratchDroppedText(done.dropped);
       this._toast(msg, 'info');
     }
     this._scratchStatus(s, msg);

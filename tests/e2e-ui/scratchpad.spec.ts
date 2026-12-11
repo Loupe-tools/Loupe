@@ -1322,6 +1322,47 @@ test.describe('scratchpad: keys and undo', () => {
     await expect(page.locator('#scratch-root .sp-undo')).toBeDisabled();
   });
 
+  // The byte budget's drops are met only with tens of MiB in the history
+  // (scratch-history.test.js has them); here the engine's count is
+  // stood in for, the entries it names really dropped, to see the view
+  // say it.
+  test('a change or a redo that makes the byte budget drop the oldest changes says how many went', async ({ page }) => {
+    await threeSteps(page);
+    const status = page.locator('#scratch-root .sp-status-line');
+    const stub = (fn: string, n: number) => page.evaluate(([fn, n]) => {
+      // @ts-ignore: a global of the page
+      const R = ScratchRecipe;
+      const orig = R[fn];
+      R[fn] = (h: any, ...rest: any[]) => {
+        R[fn] = orig;
+        const res = orig(h, ...rest);
+        for (let i = 0; i < n; i++) h.bytes -= h.past.shift().bytes;
+        return Object.assign({}, res, { dropped: n });
+      };
+    }, [fn, n] as [string, number]);
+    const past = () => page.evaluate(() => (window as any).app._scratchCurrent.hist.past.length);
+    const n0 = await past();
+    expect(n0).toBeGreaterThanOrEqual(4);
+    await stub('record', 2);
+    await steps(page).nth(1).locator('.sp-remove').click();
+    await settle(page);
+    await expect(status).toContainText('To keep this change (remove step 2');
+    await expect(status).toContainText('the 2 oldest changes went: they can no longer be undone.');
+    await expect(page.locator('#toast')).toContainText('the 2 oldest changes went');
+    expect(await past()).toBe(n0 - 1);
+    await page.locator('#scratch-root .sp-undo').click();
+    await settle(page);
+    await expect(status).toContainText('Undone: remove step 2');
+    await expect(status).not.toContainText('oldest');
+    await stub('redo', 1);
+    await page.locator('#scratch-root .sp-redo').click();
+    await settle(page);
+    await expect(status).toContainText('Redone: remove step 2');
+    await expect(status).toContainText('To keep it for undo, the oldest change went: it can no longer be undone.');
+    expect(await steps(page).count()).toBe(2);
+    expect(await past()).toBe(n0 - 2);
+  });
+
   test('a burst of typing in one field is one entry', async ({ page }) => {
     await threeSteps(page);
     const find = steps(page).nth(1).locator('.sp-param-text input').nth(0);

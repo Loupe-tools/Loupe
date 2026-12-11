@@ -256,7 +256,12 @@ test('bounds: an entry that does not fit alone is not kept, nor any before it, a
   assert.equal(h2.past.length, 0);
 });
 
-test('bounds: undo makes room for its redo entry; one that cannot fit empties redo and says so', () => {
+// An undo costs no undo entry: its redo entry is kept only beside
+// everything the history holds, and no undo entry goes to make room for
+// it (one Ctrl+Z must not wipe the changes before it). This test held
+// the earlier rule, "undo makes room for its redo entry"; it now holds
+// that one.
+test('bounds: undo keeps its redo entry only beside every entry; one that cannot fit empties redo and says so', () => {
   const MB = 1024 * 1024;
   const r = recipe('abc', [{ op: 'reverse' }]);
   const h = R.history();
@@ -266,15 +271,25 @@ test('bounds: undo makes room for its redo entry; one that cannot fit empties re
   r.steps[0].params.x = 'x'.repeat(20 * MB);
   R.record(h, r, 'big again');
   r.steps[0].params.y = 'y'.repeat(4 * MB);
-  // Undoing 'big again' keeps 48 MB of recipe for redo: older entries
-  // make room for it, and the history stays under the budget.
+  // Undoing 'big again' keeps 48 MB of recipe for redo: it fits beside
+  // the undo entries left, and none of them goes.
   const u = R.undo(h, r);
   assert.equal(u.kept, true);
+  assert.equal(u.dropped, 0);
   checkCount(h);
+  assert.equal(h.past.length, 21);
   assert.equal(h.future.length, 1);
   R.redo(h, r);
   checkCount(h);
-  assert.ok(h.past.length >= 1);
+  assert.equal(h.past.length, 22);
+  // The same with 20 M characters more in the recipe: the redo entry
+  // (88 MB) is over the budget; it goes, and every undo entry stays.
+  r.steps[0].params.z = 'z'.repeat(20 * MB);
+  const u1 = R.undo(h, r);
+  assert.equal(u1.kept, false);
+  assert.equal(u1.lost, 0);
+  assert.equal(h.past.length, 21);
+  checkCount(h);
   // An entry for redo bigger than the budget alone is not kept.
   const r2 = recipe('abc', [{ op: 'reverse' }]);
   const h2 = R.history();
@@ -285,6 +300,98 @@ test('bounds: undo makes room for its redo entry; one that cannot fit empties re
   assert.equal(h2.future.length, 0);
   assert.equal(r2.steps[0].params.h, undefined);
   checkCount(h2);
+});
+
+// The shape of an undo that once emptied the undo list: small entries,
+// a removed step with its hand edit, then three inputs loaded (30 MiB,
+// 1 byte, 40 MiB). Undoing the last load would keep a redo entry of
+// 40 MiB beside an undo entry of 30 MiB: it does not fit beside them,
+// so it goes (said: kept false) and every undo entry stays.
+test('bounds: an undo whose redo entry fits alone but not beside the undo entries drops it, not them', () => {
+  const M = 1024 * 1024;
+  const r = recipe('hello', [{ op: 'case', params: { to: 'upper' } }, { op: 'reverse' }]);
+  const h = R.history();
+  R.record(h, r, 'hand edit of step 1', { about: r.steps[0].id, at: 0 });
+  R.recordEdit(r.steps[0], 'HELLO', 'HELLO MY HAND EDIT');
+  const edited = state(r);
+  R.record(h, r, 'remove step 1', { about: r.steps[0].id, at: 0 });
+  R.removeStep(r, r.steps[0].id);
+  const X = O.bytes(new Uint8Array(30 * M)), Y = O.bytes(new Uint8Array(1)), Z = O.bytes(new Uint8Array(40 * M));
+  for (const v of [X, Y, Z]) {
+    assert.equal(R.record(h, r, 'replace the input', { input: true }).kept, true);
+    r.input = v;
+  }
+  const before = h.past.map(e => e);
+  checkCount(h);
+  const u = R.undo(h, r);
+  assert.equal(u.kept, false, 'the redo entry is not kept, and the undo says so');
+  assert.equal(u.lost, 0);
+  assert.equal(u.dropped, 0);
+  assert.equal(r.input, Y);
+  assert.deepEqual(h.past, before.slice(0, -1), 'the undo list is the one before less the entry undone');
+  assert.equal(h.future.length, 0);
+  checkCount(h);
+  // Every change before it can still be undone: the removed step comes
+  // back with its hand edit.
+  R.undo(h, r); R.undo(h, r);
+  assert.equal(r.input.text, 'hello');
+  R.undo(h, r);
+  assert.deepEqual(state(r), edited);
+  checkCount(h);
+});
+
+// A redo and a new change may drop the oldest undo entries to make room
+// for the entry they keep; what the byte budget drops is counted in the
+// result (`dropped`), so that the view can say it. The bound of entries
+// drops one for one and is not counted.
+test('bounds: a redo and a record that drop old entries by the byte budget say how many; by the entry bound, none', () => {
+  const M = 1024 * 1024;
+  // record: remove a step, load 30 MiB, load 40 MiB (its entry holds the
+  // 30), then 1 byte (its entry holds the 40): 70 MiB, the oldest go.
+  const r = recipe('hello', [{ op: 'reverse' }]);
+  const h = R.history();
+  R.record(h, r, 'add'); R.addStep(r, 'case', {});
+  R.record(h, r, 'remove step 1'); r.steps.shift();
+  const ld = (n) => { const res = R.record(h, r, 'replace the input', { input: true }); r.input = O.bytes(new Uint8Array(n)); return res; };
+  assert.equal(ld(30 * M).dropped, 0);
+  assert.equal(ld(40 * M).dropped, 0);
+  const w = ld(1);
+  assert.equal(w.kept, true);
+  assert.equal(w.dropped, 4, 'add, remove step 1 and the first two loads go');
+  assert.deepEqual(Array.from(h.past, e => e.label), ['replace the input']);
+  checkCount(h);
+
+  // redo: three loads (15 M characters, 'b', 'c'), the last undone,
+  // then 40 MiB typed in the input (no entry). Redoing the load keeps an
+  // undo entry holding the 40 MiB: it fits beside the redo entries
+  // (none), not beside the 30 MiB undo entry below it, which goes with
+  // every entry older than it.
+  const r2 = recipe('hello', [{ op: 'reverse' }]);
+  const h2 = R.history();
+  R.record(h2, r2, 'add'); R.addStep(r2, 'case', {});
+  for (const v of [T('a'.repeat(15 * M)), T('b'), T('c')]) { R.record(h2, r2, 'replace the input', { input: true }); r2.input = v; }
+  assert.equal(R.undo(h2, r2).kept, true);
+  assert.equal(h2.past.length, 3);
+  r2.input = O.bytes(new Uint8Array(40 * M));
+  const d = R.redo(h2, r2);
+  assert.equal(d.kept, true);
+  assert.equal(d.dropped, 3, 'add and the first two loads go below the entry kept');
+  assert.equal(r2.input.text, 'c');
+  assert.deepEqual(Array.from(h2.past, e => e.label), ['replace the input']);
+  assert.equal(h2.past[0].input.bytes.length, 40 * M);
+  checkCount(h2);
+
+  // The bound of entries: one out for one in, and nothing counted.
+  const r3 = recipe('abc', []);
+  const h3 = R.history();
+  let n = 0;
+  for (let i = 0; i < R.HISTORY_MAX + 5; i++) { n += R.record(h3, r3, 'add ' + i).dropped; R.addStep(r3, 'reverse', {}); if (r3.steps.length >= 90) R.removeStep(r3, r3.steps[0].id); }
+  assert.equal(h3.past.length, R.HISTORY_MAX);
+  assert.equal(n, 0);
+  R.undo(h3, r3);
+  assert.equal(R.redo(h3, r3).dropped, 0);
+  assert.equal(h3.past.length, R.HISTORY_MAX);
+  checkCount(h3);
 });
 
 // An undo or redo whose own entry cannot be kept costs nothing that fits:
