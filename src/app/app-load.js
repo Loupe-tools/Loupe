@@ -61,12 +61,22 @@ extendApp({
   // opts.workspaceId: re-render that workspace entry.
   // opts.analyse: open it in the analyser even if it is a log or table
   //   (a Timeline's source opened from its verdict strip).
-  async _loadFile(file, prefetchedBuffer /* optional – passed by Timeline fallback */, opts = {}) {
+  // The load is pending on the App from this call until its promise
+  // settles, whichever way it ends (an early return, a throw, a newer load
+  // taking its place): the loans of a contents scan's budgets out on the
+  // App are cut as it starts, and none goes on it meanwhile
+  // (`_innerLoadStart`, app-inner-scan.js).
+  async _loadFile(file, prefetchedBuffer, opts) {
+    const settle = typeof this._innerLoadStart === 'function' ? this._innerLoadStart() : null;
+    try {
+      return await this._loadFileRun(file, prefetchedBuffer, opts);
+    } finally {
+      if (settle) settle();
+    }
+  },
+
+  async _loadFileRun(file, prefetchedBuffer /* optional – passed by Timeline fallback */, opts = {}) {
     if (this._workspaceBeforeLoad(file, opts)) return;
-    // A load that resets nothing (a drill-down) while a contents scan's
-    // analysis has loans of the scan's budgets on the App: they are cut,
-    // and it holds the budgets they stood in front of (app-inner-scan.js).
-    if (typeof this._innerLoansEnd === 'function') this._innerLoansEnd(false);
     // ── Stale-load token bump ───────────────────────────────
     // Monotonic per-`_loadFile` invocation. Async work queued by the
     // *previous* load (QR decoders running over a PDF page raster, the

@@ -328,8 +328,9 @@ test('an analysis cut by a load is done again under the scan\'s budgets as they 
 // then lends only if no load has started since its gate: otherwise the
 // analysis is not started, nothing goes on the App, and it takes the path
 // of one a load cut (the scan's state set back, the gate, then again).
-// The page's loading screen stands for the load under way: the gate waits
-// it out, as on the page.
+// The loads here are not `_loadFile`'s (none is pending on the App: see
+// inner-scan-loads.test.js for those); the page's loading screen stands for
+// the load under way, and the gate waits it out, as on the page.
 function loadingScreen() {
   const el = { hidden: true, classList: { contains: (c) => c === 'hidden' && el.hidden } };
   ctx.document = { getElementById: (id) => (id === 'loading' ? el : null) };

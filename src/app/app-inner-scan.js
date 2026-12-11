@@ -79,7 +79,10 @@
 // the scan reads the member it is about to analyse) has nothing to cut,
 // so the scan lends only when no load has started on the App since it
 // last passed its gate (`_innerLend`); an analysis that comes to lend
-// after one is not started, and takes the path of one a load cut.
+// after one is not started, and takes the path of one a load cut. Nor
+// does it lend while a load is pending (from the call of `_loadFile` until
+// its promise settles: `_innerLoadStart`), and its gate passes only when
+// none is: a loan on the App and a pending load never meet.
 //
 // Order: level by level
 // ---------------------
@@ -174,6 +177,10 @@ const InnerScan = {
   // not a loan was out). A scan notes it when it passes its gate
   // (`scan.loads`) and lends only while it is unchanged (`_innerLend`).
   LOADS: new WeakMap(),
+  // How many loads are pending on each App (`_innerLoadStart`: from the
+  // call of `_loadFile` until its promise settles). No loan goes on an App
+  // while one is: the gate waits them out and `_innerLend` refuses.
+  PENDING: new WeakMap(),
 
   // A run of a state that was stopped and has not returned yet (its
   // promise, which never rejects): a run of the same state started meanwhile
@@ -668,9 +675,10 @@ extendApp({
       rules: null,
       lastSig: null,
       lastSidebar: 0,
-      // The loads started on the App when it last passed its gate (or was
-      // made): what it may lend after (`_innerLend`).
-      loads: this._innerLoads(),
+      // The loads started on the App when it last passed its gate: what
+      // it may lend after (`_innerLend`). None yet: it lends only once it
+      // has passed one.
+      loads: null,
       // The bytes of the container and the ones above it, so a member
       // that is one of them again is not analysed again.
       chain: this._innerChain(f),
@@ -759,7 +767,13 @@ extendApp({
   },
 
   // Between files: let the page breathe, wait out a file that is loading,
-  // and stop if the container has gone.
+  // and stop if the container has gone. It passes only when no load is
+  // pending on the App (`_innerLoadStart`) and the loading screen is
+  // hidden (other flows show it), and it is the one place a scan notes
+  // what it may lend after. No load waits on it: `_loadFile` never awaits
+  // a scan (`_innerScanKick` starts one and returns).
+  // (A superseded load hides the loading screen while a newer one runs:
+  // the screen alone does not say that no load is under way.)
   // A container with thousands of rows that are not read (past a cap,
   // or unreadable) yields every 30 ms rather than after each row.
   async _innerScanGate(scan) {
@@ -771,7 +785,7 @@ extendApp({
     for (;;) {
       if (!this._innerScanAlive(scan)) { scan.stopped = true; return false; }
       const loading = document.getElementById('loading');
-      if (!loading || loading.classList.contains('hidden')) {
+      if ((!loading || loading.classList.contains('hidden')) && !this._innerPending()) {
         // No load under way: the loads started so far are what its next
         // analysis may lend after (`_innerLend`).
         scan.loads = this._innerLoads();
@@ -789,6 +803,29 @@ extendApp({
 
   _innerLoads(host) {
     return InnerScan.LOADS.get(host || this._innerHost()) || 0;
+  },
+
+  // How many loads are pending on the App the scan lends to.
+  _innerPending(host) {
+    return InnerScan.PENDING.get(host || this._innerHost()) || 0;
+  },
+
+  // A load starts on this App (`_loadFile`, as it is called): the loans
+  // out on it are cut and the start counted (`_innerLoansEnd`; a load that
+  // resets nothing, a drill-down, then holds the budgets they stood in
+  // front of), and it is pending until the function returned is called,
+  // which `_loadFile` does once its promise settles. A second call does
+  // nothing, so the count always comes back to what it was.
+  _innerLoadStart() {
+    const app = this;
+    this._innerLoansEnd(false);
+    InnerScan.PENDING.set(app, (InnerScan.PENDING.get(app) || 0) + 1);
+    let open = true;
+    return () => {
+      if (!open) return;
+      open = false;
+      InnerScan.PENDING.set(app, Math.max(0, (InnerScan.PENDING.get(app) || 0) - 1));
+    };
   },
 
   async _innerScanRun(scan) {
@@ -1438,8 +1475,9 @@ extendApp({
     // App's budget. Loans of them, which a load that starts meanwhile cuts
     // (`_innerLoansEnd`): `cut` then, and the file is analysed again
     // (`_innerAnalyzeFile`), or on resume if its scan was stopped. None
-    // when a load has started since the scan's gate (`_innerLend`): the
-    // analysis is not started, and is one a load cut.
+    // while a load is pending, or when one has started since the scan's
+    // gate (`_innerLend`): the analysis is not started, and is one a load
+    // cut.
     const host = this._innerHost();
     const loan = this._innerLend(host, scan);
     if (!loan) return { ctx, result: null, cut: true, refused: true };
@@ -1452,12 +1490,18 @@ extendApp({
   },
 
   // Put loans of the scan's budgets on `host` for one analysis; its record.
-  // Null, and nothing put there, when a load has started on `host` since
-  // the scan last passed its gate (`scan.loads`): that load found no loan
-  // to cut, its readers may still take what is on the App, and a loan put
-  // there now would be theirs. A scan that never noted (made by hand,
-  // outside `_innerScanStart` and `_analyseFile`) lends.
+  // Null, and nothing put there, while a load is pending on `host`, or
+  // when one has started there since the scan last passed its gate
+  // (`scan.loads`): that load found no loan to cut, its readers may still
+  // take what is on the App, and a loan put there now would be theirs.
+  // With the cut at each load's start (`_innerLoansEnd`), a loan on the
+  // App and a pending load never meet. A scan made by `_innerScanStart`
+  // lends only once it has passed its gate (`loads` null until then);
+  // one that has no `loads` (the file `_analyseFile` analyses, a scan
+  // made by hand) lends whenever no load is pending.
   _innerLend(host, scan) {
+    if (this._innerPending(host) > 0) return null;
+    if (scan && scan.loads === null) return null;
     if (scan && scan.loads !== undefined && this._innerLoads(host) !== scan.loads) return null;
     const rec = {
       host, archive: null, decode: null, open: true,
@@ -1549,9 +1593,9 @@ extendApp({
     };
     const { ctx, result, cut: lentCut, refused } = await this._innerRoute(scan, file, buffer);
     abandoned();
-    // Not started (a load started since the scan's gate): analysed again
-    // as one a load cut (`_innerAnalyzeFile`).
-    if (refused) return { findings: RenderRoute._emptyFindings(), format: '', dispatchId: '', formatTag: '', text: null, cut: true };
+    // Not started (a load pending, or one started since the scan's gate):
+    // analysed again as one a load cut (`_innerAnalyzeFile`).
+    if (refused) return { findings: RenderRoute._emptyFindings(), format: '', dispatchId: '', formatTag: '', text: null, cut: true, refused: true };
     const cf = ctx.findings || RenderRoute._emptyFindings();
     const format = (result && (result.formatTag || result.dispatchId)) || '';
     const dispatchId = (result && result.dispatchId) || '';
@@ -1743,9 +1787,16 @@ extendApp({
     const scan = {
       findings: null, stopped: false, t0: (typeof performance !== 'undefined') ? performance.now() : Date.now(),
       budget: new ArchiveBudget(), decodeBudget: new CodecBudget(), rules: null, lastSig: null, lastSidebar: 0,
-      loads: this._innerLoads(),
     };
-    const res = await ctx._innerAnalyze(scan, file, buffer, Object.assign(InnerScan.limits(), { textBytes: Infinity }));
+    // No loan goes on the App while a load is pending (`_innerLend`): in
+    // the page the analysis waits until none is, and is done again if one
+    // came first (once per load started). The Node build has no loads.
+    let res;
+    for (;;) {
+      while (this._innerPending() > 0) await new Promise(r => setTimeout(r, 60));
+      res = await ctx._innerAnalyze(scan, file, buffer, Object.assign(InnerScan.limits(), { textBytes: Infinity }));
+      if (!res.refused) break;
+    }
     const cf = res.findings;
     // What it holds, scanned as for a shown container. The shadow's nav
     // stack is what keeps a scan of a file that is not shown alive.
