@@ -776,21 +776,29 @@ extendApp({
   // the screen alone does not say that no load is under way.)
   // A container with thousands of rows that are not read (past a cap,
   // or unreadable) yields every 30 ms rather than after each row.
+  // The time it waits here for a load is not the scan's: it is taken off
+  // its clock (`scan.t0`), so a load that stays pending costs the scan no
+  // files under its time limit.
   async _innerScanGate(scan) {
     const now = Date.now();
     if (!scan.lastYield || now - scan.lastYield >= 30) {
       await new Promise(r => setTimeout(r, 0));
       scan.lastYield = Date.now();
     }
+    const clock = () => ((typeof performance !== 'undefined') ? performance.now() : Date.now());
+    let since = null;
+    const waited = () => { if (since !== null && Number.isFinite(scan.t0)) scan.t0 += clock() - since; };
     for (;;) {
-      if (!this._innerScanAlive(scan)) { scan.stopped = true; return false; }
+      if (!this._innerScanAlive(scan)) { waited(); scan.stopped = true; return false; }
       const loading = document.getElementById('loading');
       if ((!loading || loading.classList.contains('hidden')) && !this._innerPending()) {
+        waited();
         // No load under way: the loads started so far are what its next
         // analysis may lend after (`_innerLend`).
         scan.loads = this._innerLoads();
         return true;
       }
+      if (since === null) since = clock();
       await new Promise(r => setTimeout(r, 60));
     }
   },
@@ -1565,10 +1573,10 @@ extendApp({
 
   // A load starts on this App: every loan of a scan's budgets out on it is
   // cut (each analysis that holds one is done again: `_innerAnalyzeFile`), and
-  // the App holds budgets the load can reset and hold. `fresh` (a load
-  // that resets them: a file opened): new ones, the load's alone.
-  // Otherwise (a drill-down) the ones the loans stood in front of, which
-  // a drill-down shares with the file it is in.
+  // the App holds budgets the load can hold. `fresh` (a top-level load: a
+  // file opened): new ones, the load's alone (`_resetNavStack` then puts
+  // the load's own there). Otherwise (a drill-down) the ones the loans
+  // stood in front of, which a drill-down shares with the file it is in.
   // Every load's start comes here, a loan out or not: it is counted
   // (`InnerScan.LOADS`), so a scan between its gate and its lend sees it.
   _innerLoansEnd(fresh) {
@@ -1589,6 +1597,36 @@ extendApp({
       this[field] = b;
     }
     return any;
+  },
+
+  // The budget of kind `k` ('archive', 'decode') the App holds beneath the
+  // loans of a scan's on it: the one the oldest loan there stood in front
+  // of, or the App's own when none is.
+  _innerBeneath(k) {
+    let b = this[k === 'archive' ? '_archiveBudget' : '_decodeBudget'];
+    for (let i = 0; i < 64 && b && InnerScan.LOANS.has(b); i++) b = InnerScan.LOANS.get(b).shown[k];
+    return b || null;
+  },
+
+  // The App holds `budgets` ({ archive, decode }; `_loadBudgetsHold`). A
+  // loan out on it that no load has cut stays in front, for the analysis
+  // under way: the budgets go beneath it, where its end puts them back
+  // (`_innerUnlend`). Otherwise (no loan, or loans a load has cut, whose
+  // analysis is done again) they go on the App's fields.
+  _innerHoldBeneath(budgets) {
+    for (const k of ['archive', 'decode']) {
+      const field = k === 'archive' ? '_archiveBudget' : '_decodeBudget';
+      const want = budgets[k] || null;
+      let rec = InnerScan.LOANS.get(this[field]);
+      if (!rec || !this[field].lent) { this[field] = want; continue; }
+      for (let i = 0; i < 64; i++) {
+        const below = rec.shown[k];
+        const next = below && InnerScan.LOANS.get(below);
+        if (!next) break;
+        rec = next;
+      }
+      rec.shown[k] = want;
+    }
   },
 
   // Analyse `buffer` the way `_loadFile` does, minus the view. Resolves
