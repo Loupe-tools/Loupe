@@ -1169,6 +1169,13 @@ const LOSS_SHAPES = [
   ['s20 apply', REQ_OPEN + 'var fn = function () { this.send(); }; fn.apply(x);\n' + STATUS],
   // (WScript.Quit, a certain end of the engine's: the evaluation goes on.)
   ['WScript.Quit', 'WScript.Quit(0);\n' + MARK_CODES],
+  // (A handler the host calls: what it writes is not kept, `hostCalls`.)
+  ['a flag an asynchronous request\'s handler sets, after a wait', 'var done = false; var x = new ActiveXObject("MSXML2.XMLHTTP"); x.open("GET", "http://a.example.invalid/", true); x.onreadystatechange = function () { done = true; }; x.send(); WScript.Sleep(100);\nif (!done) ' + MARK_CODES],
+  ['a flag a synchronous request\'s handler sets', 'var done = false; var x = new ActiveXObject("MSXML2.XMLHTTP"); x.onreadystatechange = function () { done = true; }; x.open("GET", "http://a.example.invalid/", false); x.send();\nif (!done) ' + MARK_CODES],
+  // (A host call that may throw, as one the model does not have may: its
+  // `catch` runs.)
+  ['the catch of a request opened', 'var x = new ActiveXObject("MSXML2.XMLHTTP"); try { x.open("GET", "http://a.example.invalid/", false); } catch (e) { ' + MARK_CODES + ' }'],
+  ['the catch of a wait', 'try { WScript.Sleep(100); } catch (e) { ' + MARK_CODES + ' }'],
 ];
 
 test('layers kept: every shape that lost its layer while the model steered the evaluation has it, and its finding', async () => {

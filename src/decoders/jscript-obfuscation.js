@@ -5630,7 +5630,7 @@ const JsEval = (() => {
 
     // `WScript.Sleep`: the script waits; a request sent asynchronously
     // may have been answered (`answer`: maybe), and the handler it calls
-    // as it goes on may run (as a branch).
+    // as it goes on runs (`hostCalls`).
     sleep(node) {
       if (!this.pending.length) return;
       const list = this.pending;
@@ -5639,11 +5639,24 @@ const JsEval = (() => {
         const n = this.hg(o, H_NEED);
         if (n && n !== GONE && n.ready === 'no') this.hs(o, H_NEED, Object.assign({}, n, { ready: 'may' }));
         const h = o.p.get('onreadystatechange');
-        if (!this.isWinHttp(o) && (isT(h, 'fn') || isT(h, 'native'))) {
-          this.specDepth++;
-          try { this.call(h, undefined, [], node); } catch (e) { if (!(e instanceof Thrown || e === FAIL)) throw e; } finally { this.specDepth--; }
-        }
+        if (!this.isWinHttp(o) && (isT(h, 'fn') || isT(h, 'native'))) this.hostCalls(h, node, []);
       }
+    }
+
+    // A handler the host calls (a request's `onreadystatechange`, a
+    // page's `onload`): run as an arm whose writes are thrown away, as a
+    // `finally` on an exception's way out is (`excPath`). What it does is
+    // followed and listed, as reached; what it writes is not kept, nor
+    // what it throws: the evaluation goes on as it does where the handler
+    // is not called (a flag it sets, a string it empties, would steer what
+    // follows).
+    hostCalls(h, node, args) {
+      const f = this.frame, mr = f.maybeRet, ex = f.exits, t0 = this.thrown;
+      try {
+        const v = this.runArm({ k: 'xcall', f: h, o: undefined, args, node }, this.global, () => {});
+        this.b.release(v.n * SLOT_BYTES);
+        for (const x of v.objs.values()) this.b.release(x.held);
+      } finally { f.maybeRet = mr; f.exits = ex; this.thrown = t0; }
     }
 
     // An environment variable's value (`%NAME%`), not known: a need.
@@ -5777,8 +5790,7 @@ const JsEval = (() => {
         // goes on: for one sent synchronously, with readyState 4 by the
         // end of `send`; for one sent asynchronously, while the script
         // waits (`sleep`) or, in a page, once its scripts have run.)
-        // (What it throws is the request's: the script goes on.)
-        try { this.call(h, undefined, [], node); } catch (e) { if (!(e instanceof Thrown || e === FAIL)) throw e; this.mayThrow(); }
+        this.hostCalls(h, node, []);
         return undefined;
       }
       if (key === 'getresponseheader' || key === 'getallresponseheaders') return this.answer(o, node, true);
@@ -7201,7 +7213,7 @@ const JsEval = (() => {
       // the script ends with its last statement.
       // (Each as a function nothing called is visited: its arguments not
       // known, within the steps of a visit, what it cannot follow ending
-      // it alone; the evaluation goes on whatever it does.)
+      // it alone; what it writes is not kept, `hostCalls`.)
       if (opts.page) {
         const w = vm.globalObj;
         const h = w && w.p.has('onload') ? w.p.get('onload') : vm.global.vars.get('onload');
@@ -7215,7 +7227,7 @@ const JsEval = (() => {
             vm.currentProg = progs[0];
             vm.depth = 0;
             const args = isT(f, 'fn') ? f.params.map(p => unk({ k: 'id', name: p, s: 0, e: 0 })) : [];
-            try { vm.call(f, undefined, args, vm.engineNode); } catch (e) {
+            try { vm.hostCalls(f, vm.engineNode, args); } catch (e) {
               vm.depth = 0;
               vm.failO = null;
               if (e instanceof BudgetError && budget.kind === 'model') { budget.spent = null; budget.kind = null; continue; }
