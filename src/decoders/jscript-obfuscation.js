@@ -4695,6 +4695,10 @@ const JsEval = (() => {
         if (k === 'length') { const u = this.depends(node, o.o, true); if (o.str && !Object.isFrozen(u)) u.iv = [0, STR_LEN]; return u; }
         const ko = unkKey(k) ? this.world.depend(this.oOf(k)) : null;
         const lo = lostObj(o) ? o.of || o : null;
+        // (An item of one whose places are lost, read at a place known:
+        // which of what it holds is there is not known, nor that any of
+        // it is: nothing is said of where it came from.)
+        if (lo && !unkKey(k)) return unk(node);
         // (An item of one written at a place not known may be another
         // item, or none: only maybe what it was given, `holes`.)
         return this.tag(lo ? (!lo.pure ? this.computed(node, lo.o) : lo.holes ? this.tag(unk(node), this.world.maybe(this.world.derive(lo.o))) : this.derived(node, lo.o)) : this.derived(node, o.o), ko);
