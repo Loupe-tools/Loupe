@@ -1184,6 +1184,8 @@ const LOSS_SHAPES = [
   // (A handler the host calls: what it writes is not kept, `hostCalls`.)
   ['a flag an asynchronous request\'s handler sets, after a wait', 'var done = false; var x = new ActiveXObject("MSXML2.XMLHTTP"); x.open("GET", "http://a.example.invalid/", true); x.onreadystatechange = function () { done = true; }; x.send(); WScript.Sleep(100);\nif (!done) ' + MARK_CODES],
   ['a flag a synchronous request\'s handler sets', 'var done = false; var x = new ActiveXObject("MSXML2.XMLHTTP"); x.onreadystatechange = function () { done = true; }; x.open("GET", "http://a.example.invalid/", false); x.send();\nif (!done) ' + MARK_CODES],
+  ['a table a handler reads, filled after the send', 'var x = new ActiveXObject("MSXML2.XMLHTTP"); var tb = []; x.onreadystatechange = function () { if (tb.length) eval(tb[0]); }; x.open("GET", "http://a.example.invalid/", false); x.send();\ntb.push(' + MARK_CODES.slice(5, -2) + ');'],
+  ['a table a handler reads, filled after the wait', 'var x = new ActiveXObject("MSXML2.XMLHTTP"); var tb = []; function h() { if (tb.length) eval(tb[0]); } x.onreadystatechange = h; x.open("GET", "http://a.example.invalid/", true); x.send(); WScript.Sleep(1);\ntb.push(' + MARK_CODES.slice(5, -2) + ');'],
   ['a flag a handler sets, polled in a loop with a wait', 'var x = new ActiveXObject("MSXML2.XMLHTTP"); var done = null; x.onreadystatechange = function () { if (x.readyState == 4) done = "y"; }; x.open("GET", "http://a.example.invalid/x", true); x.send();\nwhile (done === null) WScript.Sleep(100);\nvar n = done.length;\n' + MARK_CODES],
   // (A stream never opened: as without the model, it holds what is
   // written to it.)

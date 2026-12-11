@@ -5658,17 +5658,20 @@ const JsEval = (() => {
     // what it throws: the evaluation goes on as it does where the handler
     // is not called (a flag it sets, a string it empties, would steer what
     // follows). The files it saved, it saved: they are the model's, not
-    // the script's values (a start of one after the wait names it).
+    // the script's values (a start of one after the wait names it). It
+    // is still visited as a function nothing called, on what the script
+    // left at its end (`run0`), as it is without the model.
     hostCalls(h, node, args) {
       const f = this.frame, mr = f.maybeRet, ex = f.exits, t0 = this.thrown;
       const fo = this.filesObj;
+      const c0 = isT(h, 'fn') ? h.calls : 0;
       try {
         const v = this.runArm({ k: 'xcall', f: h, o: undefined, args, node }, this.global, () => {});
         const files = v.objs.get(fo);
         this.b.release(v.n * SLOT_BYTES);
         for (const x of v.objs.values()) this.b.release(x.held);
         if (files && files.p) for (const [k, x] of files.p) if (fo.p.get(k) !== x) this.hs(fo, k, x);
-      } finally { f.maybeRet = mr; f.exits = ex; this.thrown = t0; }
+      } finally { f.maybeRet = mr; f.exits = ex; this.thrown = t0; if (isT(h, 'fn')) h.calls = c0; }
     }
 
     // An environment variable's value (`%NAME%`), not known: a need.
