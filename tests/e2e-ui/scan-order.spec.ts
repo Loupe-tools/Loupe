@@ -23,6 +23,14 @@
 // budget where they end then. So does a file opened a moment earlier,
 // while the scan reads the file it then analyses (before it lends): the
 // budgets its JAR's listing holds are its own, never a loan of the scan's.
+//
+// Under all of it: no loan of a scan's budgets is on the page while a load
+// is pending. A monitor on the App's two budget fields records every loan
+// set there or read off them while a `_loadFile` is pending, over two loads
+// that overlap (a second file opened during the first file's load, two
+// opened one after the other during its scan) and over a file dropped, a
+// paste and a drill-down fired while the scan reads a member; it records
+// none, and the first file ends as it does undisturbed.
 // ════════════════════════════════════════════════════════════════════════════
 
 import { test, expect, Page } from '@playwright/test';
@@ -515,6 +523,240 @@ test.describe('contents scan order', () => {
     expect.soft([scan.entries, scan.bytes]).toEqual([refScan.entries, refScan.bytes]);
     expect.soft(scan.decoded).toBeGreaterThanOrEqual(refScan.decoded);
   });
+
+  // The invariant itself: no loan of a scan's budgets is on the App while
+  // a load is pending. The monitor wraps the App's `_loadFile` (a load is
+  // pending from its call until its promise settles) and records every
+  // loan set on the App's two budget fields or read off them meanwhile.
+  const monitor = (page: Page) => page.evaluate(() => {
+    const w = window as any;
+    w.__pending = 0;
+    w.__viol = [];
+    const load = w.app._loadFile;
+    // A load that settles while another is pending: two that overlapped.
+    w.__overlapped = 0;
+    const settled = () => { if (w.__pending > 1) w.__overlapped++; w.__pending--; };
+    w.app._loadFile = function (...a: any[]) {
+      w.__pending++;
+      const p = load.apply(this, a);
+      p.then(settled, settled);
+      return p;
+    };
+    for (const field of ['_archiveBudget', '_decodeBudget']) {
+      let v = w.app[field];
+      const note = (how: string) => {
+        if (w.__viol.length < 20) w.__viol.push(how + ' ' + field + ': ' + String(new Error().stack).split('\n').slice(3, 5).join(' | '));
+      };
+      Object.defineProperty(w.app, field, {
+        configurable: true,
+        get() { if (w.__pending > 0 && v && v.lent) note('get'); return v; },
+        set(x) { if (w.__pending > 0 && x && x.lent) note('set'); v = x; },
+      });
+    }
+    // The first file's scan's budgets (the first scan at its gate).
+    const gate = w.app._innerScanGate;
+    w.app._innerScanGate = function (scan: any) {
+      if (!w.__firstBudgets && scan && scan.budget) w.__firstBudgets = { archive: scan.budget, decode: scan.decodeBudget };
+      return gate.call(this, scan);
+    };
+  });
+  const violations = (page: Page) => page.evaluate(() => (window as any).__viol);
+  // The first file's report and scan budgets, undisturbed.
+  async function undisturbed(page: Page, bytes: Buffer) {
+    await open(page, 'P.zip', bytes);
+    await done(page);
+    const root = JSON.parse(await report(page)).root;
+    expect(root.severity).toBe('critical');
+    const scan = await scanBudgets(page);
+    await gotoBundle(page);
+    return { root, scan };
+  }
+  // The first file shown again: as undisturbed, its scan's budgets too.
+  // `digests: false`: its digests are not compared (a load that starts
+  // while the first file's is still running stops its digests: no hashes
+  // on its report, with or without a contents scan).
+  async function asUndisturbed(page: Page, ref: { root: any; scan: any }, digests = true) {
+    const id = await page.evaluate(() => (window as any).app.workspace.entries.find((e: any) => e.name === 'P.zip').id);
+    await page.evaluate((id) => (window as any).app._switchWorkspaceEntry(id), id);
+    await done(page);
+    const root = JSON.parse(await report(page)).root;
+    expect.soft(root.severity).toBe('critical');
+    if (!digests) root.hashes = ref.root.hashes;
+    expect.soft(root).toEqual(ref.root);
+    const scan = await scanBudgets(page);
+    expect.soft([scan.entries, scan.bytes]).toEqual([ref.scan.entries, ref.scan.bytes]);
+    expect.soft(scan.decoded).toBeGreaterThanOrEqual(ref.scan.decoded);
+  }
+  // What the second file's listing holds is its own, never a loan of the
+  // first file's scan's budgets.
+  async function listingOwn(page: Page) {
+    const got = await listed(page);
+    expect.soft(got.own).toBe(true);
+    expect.soft(await page.evaluate(() => {
+      const w = window as any;
+      const b = w.__firstBudgets;
+      return w.InnerFiles.lender(w.__listed.archive) === b.archive || w.InnerFiles.lender(w.__listed.decode) === b.decode;
+    })).toBe(false);
+  }
+  // Loads in the page's own way: a file dropped, two dropped one after the
+  // other, a paste, a drill-down (the Open button of one of the first
+  // file's members).
+  const installFire = (page: Page) => page.evaluate(() => {
+    const w = window as any;
+    w.__fire = (how: string, files: Array<{ name: string; b64: string }>) => {
+      const fileOf = (f: { name: string; b64: string }) => {
+        const bin = atob(f.b64);
+        const u8 = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        return new File([u8], f.name, { lastModified: 1 });
+      };
+      const drop = (f: { name: string; b64: string }) => {
+        const dt = new DataTransfer();
+        dt.items.add(fileOf(f));
+        for (const t of ['dragenter', 'dragover', 'drop']) {
+          window.dispatchEvent(new DragEvent(t, { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }
+      };
+      if (how === 'drop') drop(files[0]);
+      else if (how === 'two') { drop(files[0]); drop(files[1]); }
+      else if (how === 'paste') {
+        const dt = new DataTransfer();
+        dt.items.add(fileOf(files[0]));
+        document.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+      } else if (how === 'drill') {
+        const b = Array.from(document.querySelectorAll('[data-arch-open]')).find(e => e.getAttribute('data-arch-open') === files[0].name) as HTMLElement | undefined;
+        if (!b) throw new Error('no Open button for ' + files[0].name);
+        b.click();
+      }
+    };
+  });
+
+  // Two loads that overlap. The second file is dropped as the first file's
+  // view has its analysis (its load still running), and its own analysis
+  // waits until the first file's scan has come to lend or has waited at its
+  // gate a while: the first load ends meanwhile, hiding the loading screen
+  // and starting its scan while the second is still pending. Or two files
+  // are dropped one after the other while the first file's scan reads
+  // j.jar: the first of them, superseded, ends while the second runs.
+  for (const shape of ['a second file opened during the first file\'s load', 'two loads one after the other during the first file\'s scan']) {
+    test(`${shape}: no loan is on the page while a load is pending, and the first file ends as undisturbed`, async ({ page }) => {
+      test.setTimeout(300_000);
+      const first = readZip();
+      const second = lyingJar();
+      const ref = await undisturbed(page, first);
+      await monitor(page);
+      await watchListing(page);
+      await installFire(page);
+      const files = shape.startsWith('two')
+        ? [{ name: 'n.zip', b64: zip([['n.txt', 'note\n']]).toString('base64') }, { name: 'L.jar', b64: second.toString('base64') }]
+        : [{ name: 'L.jar', b64: second.toString('base64') }];
+      await page.evaluate(({ files, during }) => {
+        const w = window as any;
+        const run = w.RenderRoute.run;
+        w.RenderRoute.run = async function (file: any, ...rest: any[]) {
+          const shown = rest[1] && !rest[1]._headless;
+          if (shown && file && file.name === 'L.jar') {
+            for (let i = 0; i < 1000; i++) {
+              if (w.__lendTried || (w.__gateWaiting && performance.now() - w.__gateWaiting > 400)) break;
+              await new Promise(res => setTimeout(res, 10));
+            }
+          }
+          const r = await run.call(this, file, ...rest);
+          if (during && shown && file && file.name === 'P.zip' && !w.__fired) {
+            w.__fired = true;
+            w.__fire('drop', files);
+          }
+          return r;
+        };
+        if (!during) {
+          const take = w.app._innerTake;
+          w.app._innerTake = function (scan: any, entry: any, ...rest: any[]) {
+            const r = take.call(this, scan, entry, ...rest);
+            if (!w.__fired && !rest[2] && entry && entry.path === 'j.jar') {
+              w.__fired = true;
+              w.__fire('two', files);
+            }
+            return r;
+          };
+        }
+        const gate = w.app._innerScanGate;
+        w.app._innerScanGate = function (scan: any) {
+          if (w.__fired && w.__pending > 0 && !w.__gateWaiting) w.__gateWaiting = performance.now();
+          return gate.call(this, scan);
+        };
+        const lend = w.app._innerLend;
+        w.app._innerLend = function (...a: any[]) {
+          if (w.__fired) w.__lendTried = true;
+          return lend.apply(this, a);
+        };
+      }, { files, during: !shape.startsWith('two') });
+      await open(page, 'P.zip', first);
+      await page.waitForFunction(() => (window as any).__listed && (window as any).app._fileMeta.name === 'L.jar', null, { timeout: 60_000 });
+      await shown(page);
+      await done(page);
+      expect(await page.evaluate(() => (window as any).__overlapped)).toBeGreaterThan(0);
+      expect(await violations(page)).toEqual([]);
+      await listingOwn(page);
+      await asUndisturbed(page, ref, shape.startsWith('two'));
+      expect(await violations(page)).toEqual([]);
+    });
+  }
+
+  // A load fired inside the scan's read of a member (after its gate, before
+  // it lends): a second file dropped, a paste, a drill-down into another of
+  // the first file's members and back.
+  for (const how of ['drop', 'paste', 'drill']) {
+    test(`a load fired inside the scan's read of a member (${how}): no loan is on the page while it is pending, and the first file ends as undisturbed`, async ({ page }) => {
+      test.setTimeout(300_000);
+      const first = readZip();
+      const ref = await undisturbed(page, first);
+      await monitor(page);
+      await watchListing(page);
+      await installFire(page);
+      const files = how === 'drill' ? [{ name: 'z1-notes.zip', b64: '' }] : [{ name: 'L.jar', b64: lyingJar().toString('base64') }];
+      await page.evaluate(({ how, files }) => {
+        const w = window as any;
+        const take = w.app._innerTake;
+        w.app._innerTake = function (scan: any, entry: any, item: any, chain: any, ahead: any) {
+          if (ahead || w.__fired || !entry || entry.path !== 'j.jar') return take.call(this, scan, entry, item, chain, ahead);
+          w.__fired = true;
+          const e = Object.create(entry);
+          e.read = async (r: any) => {
+            const got = await entry.read(r);
+            w.__fire(how, files);
+            // The read hands its bytes on once that load is pending.
+            for (let i = 0; i < 500 && !(w.__pending > 0); i++) await new Promise(res => setTimeout(res, 0));
+            w.__loadSeen = w.__pending > 0;
+            return got;
+          };
+          return take.call(this, scan, e, item, chain, ahead);
+        };
+      }, { how, files });
+      await open(page, 'P.zip', first);
+      await page.waitForFunction(() => (window as any).__fired, null, { timeout: 60_000 });
+      await shown(page);
+      expect(await page.evaluate(() => (window as any).__loadSeen)).toBe(true);
+      if (how === 'drill') {
+        await page.waitForFunction(() => (window as any).app._navStack.length === 1, null, { timeout: 60_000 });
+        await shown(page);
+        await page.evaluate(() => (window as any).app._navJumpTo(0));
+        await done(page);
+        expect(await violations(page)).toEqual([]);
+        const root = JSON.parse(await report(page)).root;
+        expect.soft(root).toEqual(ref.root);
+        const scan = await scanBudgets(page);
+        expect.soft([scan.entries, scan.bytes]).toEqual([ref.scan.entries, ref.scan.bytes]);
+        return;
+      }
+      await page.waitForFunction(() => (window as any).__listed && (window as any).app._fileMeta.name === 'L.jar', null, { timeout: 60_000 });
+      await shown(page);
+      await done(page);
+      expect(await violations(page)).toEqual([]);
+      await listingOwn(page);
+      await asUndisturbed(page, ref);
+      expect(await violations(page)).toEqual([]);
+    });
+  }
 
   test('a file hidden behind other workspace views and shown again ends as undisturbed', async ({ page }) => {
     test.setTimeout(300_000);
