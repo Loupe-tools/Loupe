@@ -881,11 +881,11 @@ extendApp({
     const scratchKeys = [
       [kbd(alt, 'N'), 'Add a step'],
       [kbd(alt, 'A'), 'Auto'],
-      [kbd(alt, 'O'), 'Open the output in the analyser'],
+      [kbd(alt, 'O'), 'Open in analyser'],
       [kbd(alt, 'D'), 'Decode the selection'],
-      [kbd(alt, '\u2191', '\u2193'), 'Previous / next step (\u2191 \u2193 on a step)'],
+      [kbd(alt, '\u2191', '\u2193'), 'Previous / next step'],
       [kbd(alt, 'Shift', '\u2191', '\u2193'), 'Move the step'],
-      [kbd(alt, 'Backspace'), 'Remove the step (Delete on a step)'],
+      [kbd(alt, 'Backspace'), 'Remove the step'],
       [kbd('Enter'), 'Into the step\u2019s fields'],
       [kbd('Esc'), 'Out of a field, to its step'],
       [kbd(mod, 'Z'), 'Undo'],
@@ -932,7 +932,7 @@ extendApp({
 
       <h3 id="help-scratch-keys">Scratchpad</h3>
       <div class="help-keys help-keys-wide">${scratchKeys}</div>
-      <p class="help-keys-note">In a text field, Backspace, the arrows and ${mod}+Z are the field\u2019s own${mac ? ', and so are the Option letters' : ''}: Esc leaves it for its step.</p>
+      <p class="help-keys-note">On a step, \u2191 \u2193 go to the step before or after and Delete removes it. In a text field, Backspace, the arrows and ${mod}+Z are the field\u2019s own${mac ? ', and so are the Option letters' : ''}: Esc leaves it for its step.</p>
 
       <p class="help-license">Licensed under the Mozilla Public License 2.0</p>`;
   },

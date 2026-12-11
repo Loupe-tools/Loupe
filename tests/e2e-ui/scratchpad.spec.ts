@@ -1275,6 +1275,53 @@ test.describe('scratchpad: keys and undo', () => {
     await expect(steps(page).nth(1).locator('.sp-cand').first()).toBeVisible();
   });
 
+  test('an undo while a run or Auto is under way: nothing from before it is painted as current', async ({ page }) => {
+    await threeSteps(page);
+    // A parameter typed, its run still waiting for the pause: undone.
+    await page.evaluate(() => {
+      const app = (window as any).app, s = app._scratchCurrent;
+      const inp = document.querySelectorAll('#scratch-root .sp-step')[1].querySelectorAll('.sp-param-text input')[1] as HTMLInputElement;
+      inp.value = 'QQ';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      app._scratchUndo(s, false);
+    });
+    await settle(page);
+    expect(await steps(page).nth(1).locator('.sp-param-text input').nth(1).inputValue()).toBe('F');
+    expect(await stepText(page, 2)).toBe('Fed cba');
+    expect(await stepText(page, 3)).toBe('fed cba');
+    // Auto on a step, and that step's add undone while the decoders run.
+    await openScratchpad(page);
+    await page.evaluate(() => {
+      const app = (window as any).app, s = app._scratchCurrent;
+      app._scratchSetInput(s, { text: 'aHR0cDovL2EuZXhhbXBsZS5pbnZhbGlkL3gvcGF5bG9hZC5wczE=' });
+    });
+    await settle(page);
+    await addStep(page, 'trim');
+    await page.evaluate(() => {
+      const app = (window as any).app, s = app._scratchCurrent;
+      app._scratchAuto(s);
+      app._scratchUndo(s, false);
+    });
+    await settle(page);
+    expect(await steps(page).count()).toBe(0);
+    await expect(page.locator('#scratch-root .sp-status-line')).toContainText('changed while the decoders ran');
+  });
+
+  test('a change the history cannot hold is made, and says it cannot be undone', async ({ page }) => {
+    await threeSteps(page);
+    await page.evaluate(() => {
+      // @ts-ignore: a global of the page
+      const R = ScratchRecipe;
+      const orig = R.record;
+      R.record = (h: any, ...rest: any[]) => { R.record = orig; h.past.length = 0; h.future.length = 0; h.bytes = 0; return { kept: false, joined: false, entry: null }; };
+    });
+    await steps(page).nth(1).locator('.sp-remove').click();
+    await settle(page);
+    expect(await steps(page).count()).toBe(2);
+    await expect(page.locator('#scratch-root .sp-status-line')).toContainText('cannot be undone');
+    await expect(page.locator('#scratch-root .sp-undo')).toBeDisabled();
+  });
+
   test('a burst of typing in one field is one entry', async ({ page }) => {
     await threeSteps(page);
     const find = steps(page).nth(1).locator('.sp-param-text input').nth(0);
