@@ -254,6 +254,10 @@ const JsEval = (() => {
     'stream.open', 'stream.close', 'stream.write', 'stream.writetext', 'stream.read', 'stream.readtext', 'stream.flush', 'stream.seteos', 'stream.copyto',
     'shell.expandenvironmentstrings', 'shell.environment', 'shell.specialfolders', 'fso.gettempname', 'fso.buildpath', 'fso.getspecialfolder', 'fso.fileexists',
     'fso.folderexists', 'fso.driveexists', 'wsh-env.item', 'wsh-folders.item', 'wsh-out.write', 'wsh-out.writeline', 'fso-ts.write', 'fso-ts.writeline', 'fso-ts.close']);
+  // The COM objects none of whose calls reaches a file: a call the
+  // model does not follow on one of them leaves the files kept as they
+  // are (`World.outside`).
+  const NO_FILES = new Set(['xhr', 'wscript', 'domdoc', 'dom-element', 'wsh-out', 'wsh-env', 'wsh-folders']);
   // A host object's state no longer known (`Vm.hg`).
   const GONE = Object.freeze({ gone: true });
   // How a built-in's result holds what it was given (`Vm.withOrigins`):
@@ -4318,7 +4322,7 @@ const JsEval = (() => {
       // (A COM object called: its default member.)
       if (isT(f, 'host') && f.com) {
         const r = this.comInvoke(f, args, node);
-        if (isUnk(r) && !this.modelled) { this.miss(node); this.world.outside(); }
+        if (isUnk(r) && !this.modelled) { this.miss(node); if (!NO_FILES.has(this.hostKind(f))) this.world.outside(); }
         this.modelled = false;
         if (args.held) this.b.release(args.held);
         return r;
@@ -4457,7 +4461,7 @@ const JsEval = (() => {
         // (A COM call the model does not follow may change the files the
         // script wrote, and what it gives may be an object that can,
         // `comObj`: `World.outside`.)
-        if (o.com && !this.modelled) { this.world.outside(); if (isUnk(r) && !Object.isFrozen(r)) r.comObj = true; }
+        if (o.com && !this.modelled && !NO_FILES.has(this.hostKind(o))) { this.world.outside(); if (isUnk(r) && !Object.isFrozen(r)) r.comObj = true; }
         this.modelled = false;
         return r;
       }
