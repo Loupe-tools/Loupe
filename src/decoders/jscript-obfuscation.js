@@ -53,10 +53,6 @@ const JsEval = (() => {
   // An array, object or regular expression whose state is not known
   // (`Vm.lose`): what is written to it is written to it, whatever it held.
   const lostObj = (v) => isUnk(v) && !!v.was;
-  // A value through which a call can reach the script's objects or a
-  // host object (`Vm.reach`): anything but a primitive, a string known in
-  // part, bytes, and a value not known that is a string or a number.
-  const reaches = (v) => !!v && typeof v === 'object' && v.t !== 'part' && v.t !== 'bytes' && !(isUnk(v) && !v.was && (v.str || v.num || v.iv));
   // A value not known, written back as `node`; a lost object stays one,
   // and the values it may be (or its bounds, `ivOf`) stay with it.
   // (Where it came from, `o`, stays with it: see `Vm.tag`.)
@@ -67,6 +63,7 @@ const JsEval = (() => {
     if (v.str) u.str = true;
     if (v.num) u.num = true;
     if (v.arr) u.arr = true;
+    if (v.nums) u.nums = true;
     // (A lost object written back is still that object: what is put in
     // it goes to it, `Vm.intoLost`.)
     if (v.was) u.of = v.of || v;
@@ -224,15 +221,16 @@ const JsEval = (() => {
   // An arm of an expression that gave no value (it threw).
   const NO_VAL = Object.freeze({ noVal: true });
   const LOOSE = Object.freeze({ loose: true });
-  const LOST_ARMS = Object.freeze({ lost: true });
   // A number's methods that give its text.
   const NUM_TEXT = new Set(['toFixed', 'toPrecision', 'toExponential', 'toString', 'toLocaleString']);
-  // Longer than any string an engine holds.
-  const STR_LEN = 2 ** 32;
   // A value whose text, put into a string, is a number's or a few fixed
   // words: one not known only depends on where it came from (`num`,
   // `iv`), as a number computed from it does (`Vm.failOp`).
   const numLike = (v) => typeof v === 'number' || typeof v === 'boolean' || v === null || v === undefined || (isUnk(v) && (!!v.num || !!v.iv));
+  // An array or an object not known that holds numbers only (`nums`: a
+  // lost one, `Vm.noteNums`; one a built-in made of numbers, `map(Number)`):
+  // text made of it is numbers' text.
+  const numsIn = (v) => isUnk(v) && (v.nums === true || (!!v.was && (v.of || v).nums === true));
   const MAX_LITERAL = 64 * 1024;
   const MAX_ARRAY = 1 << 20;
   // Items of an array, arguments of a call, read for where they came
@@ -262,14 +260,14 @@ const JsEval = (() => {
     const n = comNum(v);
     return typeof n === 'number' ? n !== 0 : null;
   };
-  // COM calls that cannot fail on what is outside the script (no file,
-  // server or key is reached); every other may throw (`Vm.method`).
-  // (Creating one of the objects every Windows has, and saving a stream,
-  // are taken not to fail, as the model always took them.)
-  const COM_SAFE = new Set(['wscript.sleep', 'wscript.echo', 'wscript.quit', 'wscript.createobject', 'stream.savetofile', 'xhr.open', 'xhr.setrequestheader', 'xhr.abort', 'xhr.setoption', 'xhr.settimeouts',
-    'stream.open', 'stream.close', 'stream.write', 'stream.writetext', 'stream.read', 'stream.readtext', 'stream.flush', 'stream.seteos', 'stream.copyto',
-    'shell.expandenvironmentstrings', 'shell.environment', 'shell.specialfolders', 'fso.gettempname', 'fso.buildpath', 'fso.getspecialfolder', 'fso.fileexists',
-    'fso.folderexists', 'fso.driveexists', 'wsh-env.item', 'wsh-folders.item', 'wsh-out.write', 'wsh-out.writeline', 'fso-ts.write', 'fso-ts.writeline', 'fso-ts.close']);
+  // A host object's call may throw, as every call of one the model does
+  // not have may (`Vm.miss`), but for those that give the script an
+  // object or a value the model has whatever happened outside it:
+  // creating an object, a stream opened, closed, saved, written with
+  // bytes or read as text (`Vm.methodCall`). Whether one throws is never
+  // decided from what the model holds of its state: the model observes
+  // the evaluation, it does not steer it.
+  const COM_QUIET = new Set(['wscript.createobject', 'domdoc.createelement', 'stream.open', 'stream.close', 'stream.savetofile']);
   // A host object's state no longer known (`Vm.hg`).
   const GONE = Object.freeze({ gone: true });
   // How a built-in's result holds what it was given (`Vm.withOrigins`):
@@ -284,8 +282,6 @@ const JsEval = (() => {
   const NUM_FNS = new Set(['charCodeAt', 'codePointAt', 'parseInt', 'parseFloat', 'Number', 'abs', 'floor', 'ceil', 'round', 'trunc', 'sign', 'max', 'min', 'pow', 'sqrt']);
   const ARR_FNS = new Set(['split', 'match', 'reverse', 'slice', 'concat', 'map', 'filter']);
   const STR_FNS = new Set(['charAt', 'substr', 'substring', 'slice', 'replace', 'toLowerCase', 'toUpperCase', 'trim', 'concat', 'fromCharCode', 'fromCodePoint', 'String', 'unescape', 'escape', 'decodeURIComponent', 'decodeURI', 'encodeURIComponent', 'encodeURI', 'atob', 'btoa', 'join', 'repeat', 'padStart', 'padEnd', 'trimStart', 'trimEnd', 'toString']);
-  // `WScript.Quit` reached: the script ends (`Vm.quit`).
-  const QUIT = Object.freeze({ quit: true });
   // A stream's place at the end of what it holds, how far not known
   // (`Vm.posOf`).
   const END = Object.freeze({ end: true });
@@ -1476,7 +1472,6 @@ const JsEval = (() => {
       this.loopDepth = 0;
       this.specDepth = 0;
       this.frame = { maybeRet: false };
-      this.topFrame = this.frame;
       this.made = [];             // function values the script made, for the visit pass
       this.depth = 0;             // the evaluator's own nesting (MAX_NEST)
       this.serial = 0;            // scopes, arrays and objects are numbered as they are made
@@ -1494,10 +1489,6 @@ const JsEval = (() => {
       this.journal = null;        // the arm running now: what it changed in place (`touch`, `setv`)
       this.retJs = [];            // calls that may have returned already (`mayReturn`)
       this.unfollowed = 0;        // effects not followed (`unfollowedCall`)
-      this.reach = 0;             // of them, calls that may have reached the script's objects (`sure`)
-      this.handing = new Set();   // functions running as a call not followed may run them (`handed`)
-      this.quiet = 0;             // passes of them after the first: their values are not kept for the rewrite (`ev`)
-      this.unseen = 0;            // programs started, COM calls not modelled: the files may have changed (`sure`)
       this.excArm = 0;            // an exception's way out, followed (`excPath`)
       this.excSeen = null;
       this.finDepth = 0;          // `finally` blocks running now
@@ -1509,9 +1500,6 @@ const JsEval = (() => {
       this.world = ScriptEval.makeWorld(budget);
       this.world.fs = this.filesFs();
       this.pending = [];          // requests sent asynchronously whose handler has not run (`sleep`)
-      this.leftFrames = 0;        // calls running now that may have left before here (`markLeft`)
-      this.mayEnded = false;      // the script may have ended before here (`quit`, a `throw`)
-      this.tryDepth = 0;          // `try` blocks with a `catch` running now
       this.failO = null;          // where the operands of a failed operation came from (`binop`)
       this.failNum = false;       // and whether its value is a number (`failOp`)
       this.visiting = false;      // the visit pass runs (functions nothing called)
@@ -1596,6 +1584,7 @@ const JsEval = (() => {
     // code (`oOf`, `withOrigins`).
     tOf(v) {
       if (numLike(v)) return isUnk(v) ? this.world.depend(v.o) : null;
+      if (numsIn(v)) return this.world.depend(this.oOf(v));
       if (!isT(v, 'arr')) return this.oOf(v);
       let os = null;
       const n = Math.min(v.a.length, ORIGIN_ITEMS);
@@ -1603,13 +1592,15 @@ const JsEval = (() => {
       for (let i = 0; i < n; i++) {
         const x = v.a[i];
         if (!x || typeof x !== 'object' || (x.t !== 'unk' && x.t !== 'part')) continue;
-        const y = numLike(x) ? this.world.depend(x.o) : this.oOf(x);
+        const y = numLike(x) || numsIn(x) ? this.world.depend(x.o) : this.oOf(x);
         if (y) os = this.world.union(os, y);
       }
       return os;
     }
+    // (Numbers only, `numsIn`, handed a function, a callback that may
+    // make characters of them: what they came from.)
     tOfAll(list, more) {
-      let os = more ? this.tOf(more) : null;
+      let os = more ? (numsIn(more) && list && list.some(x => isT(x, 'fn') || isT(x, 'native')) ? this.oOf(more) : this.tOf(more)) : null;
       const n = Math.min((list && list.length) || 0, ORIGIN_ITEMS);
       for (let i = 0; i < n; i++) { const y = this.tOf(list[i]); if (y) os = this.world.union(os, y); }
       return os;
@@ -1957,10 +1948,11 @@ const JsEval = (() => {
       // `loseBuiltins`; what they hold is not known.)
       if (o.t === 'host' && o.proto) { this.touch(o); for (const k of Array.from(o.p.keys())) o.p.set(k, unk(LOST)); return; }
       if (o.t === 'native' || o.t === 'host') { this.anyKey(o); return; }
-      // (What its items came from, it holds still: `tag`.)
+      // (What its items came from, it holds still: `tag`; numbers only,
+      // `noteNums`.)
       const os = o.t === 'arr' ? this.oOf(o) : null;
       this.touch(o);
-      if (os) o.o = this.world.union(o.o, os);
+      if (os) { o.o = this.world.union(o.o, os); const n = Math.min(o.a.length, ORIGIN_ITEMS); for (let i = 0; i < n; i++) this.noteNums(o, o.a[i]); }
       if (o.t !== 'unk') o.was = o.t;
       o.t = 'unk';
       o.node = LOST;
@@ -1971,22 +1963,6 @@ const JsEval = (() => {
     // an unknown value, an arm that threw, a loop cut short. A `try`
     // around it runs its `catch` as an arm (`execTry`).
     mayThrow() { this.thrown++; }
-
-    // Is what the model holds of the script's objects and of the host
-    // objects' states certain (a request not sent, a stream not open, a
-    // value null)? Only while no call the evaluation did not follow may
-    // have reached one of them (`reach`): such a call may have changed
-    // any it reached, through a name not known (`x[m]()`), as an
-    // argument, or as code it ran. (`files`: nor may a program the script
-    // started or a COM call not modelled have changed the files,
-    // `unseen`.) A belief that is not certain never ends the evaluation
-    // nor gives a value of the object's state: where the object would
-    // throw, it may (`throwIf`).
-    sure(files) { return this.reach === 0 && (!files || this.unseen === 0); }
-    throwIf(node, files) {
-      if (this.sure(files)) throw new Thrown(unk(node));
-      this.mayThrow();
-    }
 
     // ── Built-ins the script may have changed ──
     // The model's built-ins (String and Array methods, `toString`, the
@@ -2061,48 +2037,18 @@ const JsEval = (() => {
     // what it may have written is not followed either. A loop cut short
     // whose run saw one ends the evaluation (`loop`). A built-in handed
     // to it may come back changed.
-    // (`recv`: what it was called on, or the function not known called:
-    // what it may reach too, `reach`.)
-    //
-    // The functions it is handed, and the conversions (`valueOf`,
-    // `toString`) of the objects it is handed, it may call, any number
-    // of times: what they can write is not known after (`handed`).
-    unfollowedCall(args, recv) {
+    // (The functions it is handed are not run: what they would write is
+    // not followed, as a call not followed's own writes are not. Running
+    // them as arms would make what they may write not known after, and
+    // the evaluation would leave the course it has without them.)
+    unfollowedCall(args) {
       this.unfollowed++;
-      if (!args || reaches(recv) || args.some(reaches)) this.reach++;
       if (!args) return;
-      const fns = [];
       for (const x of args) {
         if (!x || typeof x !== 'object') continue;
         if (x.t === 'host' && x.proto) this.loseBuiltins();
         else if (x.t === 'native' && x.p && x.p.size) { this.touch(x); for (const k of Array.from(x.p.keys())) x.p.set(k, unk(LOST)); }
-        if (x.t === 'fn' || x.t === 'native') fns.push(x);
-        if (x.t === 'obj' || x.t === 'fn' || x.t === 'arr') { const c = this.convOf(x); if (c) fns.push(...c); else this.reach++; }
       }
-      if (fns.length) this.handed(fns);
-    }
-
-    // Functions a call the evaluation does not run itself may have
-    // called, any number of times (a callback of a member the model does
-    // not have, a comparator, a conversion a built-in takes): each runs
-    // as an arm until nothing changes (`maybeCalls`), and a variable one
-    // writes is then one of the values it was left, what it held no
-    // longer said to be what it came from (`lost`): the function may
-    // have replaced it. One running so already (handed to such a call
-    // inside itself): its passes there run it again. True when anything
-    // known became unknown.
-    handed(fns) {
-      const run = [], gs = [];
-      for (const f of fns) {
-        let g = f;
-        while (g && g.t === 'native' && g.of) g = g.of;
-        if (!g || g.t !== 'fn' || gs.includes(g) || this.handing.has(g)) continue;
-        run.push(f);
-        gs.push(g);
-      }
-      if (!run.length) return false;
-      for (const g of gs) this.handing.add(g);
-      try { return this.maybeCalls(run, 4, true); } finally { for (const g of gs) this.handing.delete(g); }
     }
 
     // The function running now may have returned here (a `return` taken in
@@ -2372,9 +2318,7 @@ const JsEval = (() => {
     // known. Loop passes (`loose`) keep only a property one of them may
     // not have made, or its one value: values that grow pass by pass
     // would not settle.
-    // (`noO`: the index of a value whose origins are not claimed, what a
-    // variable held before functions that may have replaced it ran.)
-    join(vals, loose, noO) {
+    join(vals, loose) {
       const out = [];
       let chars = 0;
       // (Past what can be listed: not known, and, when one of them may be
@@ -2383,7 +2327,7 @@ const JsEval = (() => {
       // (Numbers, each: a number, whose digits only depend on where it
       // came from, `failOp`.)
       const none = () => {
-        const u = this.tag(vals.some(v => v === MISSING || maybeMissing(v)) ? { t: 'unk', node: LOST, miss: true } : unk(LOST), this.joinO(noO >= 0 ? vals.filter((v, i) => i !== noO) : vals, loose));
+        const u = this.tag(vals.some(v => v === MISSING || maybeMissing(v)) ? { t: 'unk', node: LOST, miss: true } : unk(LOST), this.joinO(vals, loose));
         if (u.o && !Object.isFrozen(u) && vals.every(numLike)) u.num = true;
         return u;
       };
@@ -2598,7 +2542,7 @@ const JsEval = (() => {
         case 'catch': return this.execCatchArm(st, scope);
         case 'xarm': this.armVal = this.ev(st.x, scope); return null;
         case 'xcall': this.call(st.f, st.o, st.args, st.node); return null;
-        case 'dropped': this.unfollowed++; this.reach++; return null;
+        case 'dropped': this.unfollowed++; return null;
         case 'with': {
           // (A name in it may be the object's or a variable: not followed.
           // What it assigns, and the object, are not known after it; one
@@ -2755,8 +2699,6 @@ const JsEval = (() => {
       const outer = this.writes;
       const w = { vars: new Map(), objs: new Set(), n: 0, over: false, start: this.serial, vals: { vars: new Map(), objs: new Map(), bulk: new Set(), lens: new Map() } };
       this.writes = w;
-      const td = this.tryDepth;
-      if (st.handler) this.tryDepth++;
       try {
         r = this.exec(st.block, scope);
       } catch (e) {
@@ -2766,7 +2708,6 @@ const JsEval = (() => {
         caught = e;
         this.failO = null;
       } finally {
-        this.tryDepth = td;
         this.writes = outer;
         if (outer) this.mergeWrites(w, outer);
       }
@@ -2900,14 +2841,9 @@ const JsEval = (() => {
     //
     // `opts`: `loose` for a loop's passes (`join`); `pre[i]`, run as arm
     // `i` starts (`narrowing`); `vals`, filled with the value each arm of
-    // an expression (`xarm`) gave; `lost`, a variable the arms leave
-    // different is one of their values or what it held, but what it held
-    // is no longer said to be what it came from (functions a call not
-    // followed may have run any number of times, `maybeCalls`: one may
-    // have replaced it, `join`'s `noO`).
+    // an expression (`xarm`) gave.
     branchUnknown(arms, fallThrough, scope, brkEnds, opts) {
       const loose = !!(opts && opts.loose);
-      const lost = !!(opts && opts.lost);
       // Branches inside branches past a few levels are not run: what
       // they assign is forgotten, when that is all they do
       // (`plainArm`). One that may do more (call a function, change an
@@ -2962,7 +2898,7 @@ const JsEval = (() => {
             if (fallThrough) vals.push(opts && opts.fall && opts.fall.vars === vars && opts.fall.name === k ? opts.fall.v : old);
             const same = vals.every(x => sameVal(vals[0], x));
             if (same && vals[0] === ABSENT) continue;
-            const nv = same ? vals[0] : vals.includes(ABSENT) ? unk(LOST) : this.join(vals, loose, lost && fallThrough ? vals.length - 1 : -1);
+            const nv = same ? vals[0] : vals.includes(ABSENT) ? unk(LOST) : this.join(vals, loose);
             if (old !== ABSENT && sameVal(old, nv)) continue;
             changed = true;
             this.put(vars, k, nv);
@@ -3005,8 +2941,8 @@ const JsEval = (() => {
       let os = null;
       for (const x of states) {
         if (!x) continue;
-        if (x.a) { const n = Math.min(x.a.length, ORIGIN_ITEMS); this.b.work(n); for (let i = 0; i < n; i++) { const y = this.oOf(x.a[i]); if (y) os = this.world.union(os, y); } }
-        if (x.p) { let n = 0; for (const v of x.p.values()) { if (++n > ORIGIN_ITEMS) break; const y = this.oOf(v); if (y) os = this.world.union(os, y); } this.b.work(n); }
+        if (x.a) { const n = Math.min(x.a.length, ORIGIN_ITEMS); this.b.work(n); for (let i = 0; i < n; i++) { const y = this.oOf(x.a[i]); if (y) { os = this.world.union(os, y); this.noteNums(o, x.a[i]); } } }
+        if (x.p) { let n = 0; for (const v of x.p.values()) { if (++n > ORIGIN_ITEMS) break; const y = this.oOf(v); if (y) { os = this.world.union(os, y); this.noteNums(o, v); } } this.b.work(n); }
       }
       if (os) o.o = this.world.union(o.o, os);
       // (Every item every state held came from somewhere: what it holds
@@ -3030,8 +2966,19 @@ const JsEval = (() => {
       o = o.of || o;
       for (const v of vals) {
         const y = this.oOf(v);
-        if (y) o.o = this.world.union(o.o, y); else o.pure = false;
+        if (y) { o.o = this.world.union(o.o, y); this.noteNums(o, v); } else o.pure = false;
       }
+    }
+
+    // A value that came from somewhere put in an object whose shape is
+    // lost: while each such is a number or a boolean (`numLike`), what
+    // it holds is numbers (`nums`), whose text only depends on where they
+    // came from (`tOf`), as a number's does: its `join`, its `toString`,
+    // an item read from it.
+    noteNums(o, v) {
+      if (!this.oOf(v)) return;
+      if (!numLike(v)) o.nums = false;
+      else if (o.nums === undefined) o.nums = true;
     }
 
     // States of one object that arms left: one state, the same in each
@@ -3176,17 +3123,14 @@ const JsEval = (() => {
         // the loop's course is unknown.
         // (`exits` counts them on the function's frame: `loopBody` reads it.)
         // (What follows it is an arm: the function may have returned.)
-        // (What the function does after it may not happen: `markLeft`.)
-        if (r && 'ret' in r) { this.mayReturn(r.ret); this.markLeft(); } else if (r && r.maybeRet) { this.mayReturn(); this.markLeft(); } else if (r) exited(r);
+        if (r && 'ret' in r) this.mayReturn(r.ret); else if (r && r.maybeRet) this.mayReturn(); else if (r) exited(r);
         ok = true;
       } catch (e) {
         this.depth = d0;
         if (e instanceof BudgetError || isStackError(e)) throw e;
         if (!(e instanceof Thrown) && e !== FAIL) throw e;
         // A `throw` in an arm: what follows may not run, and a `catch`
-        // around it may. (One no `catch` is around may end the script: a
-        // failure, `null.x = 1`, as a `throw`.)
-        if (this.tryDepth === 0) this.mayEnded = true;
+        // around it may.
         this.frame.maybeRet = true;
         this.frame.exits = (this.frame.exits || 0) + 1;
         this.mayThrow();
@@ -3439,7 +3383,7 @@ const JsEval = (() => {
       }
       if (!isT(fn, 'fn')) return unk(node);
       if (this.callDepth >= MAX_CALL_DEPTH) fail();
-      if (!this.quiet) fn.calls++;
+      fn.calls++;
       const scope = this.scope(fn.scope, true);
       const savedFrame = this.frame;
       const d0 = this.depth;
@@ -3500,7 +3444,6 @@ const JsEval = (() => {
       } finally {
         if (entered) this.callDepth--;
         if (this.frame.rj && this.frame.born === scope.vars.born) this.endReturns(this.frame, false);
-        if (this.frame !== savedFrame && this.frame.mayLeft) this.leftFrames--;
         this.frame = savedFrame;
         this.endScope(scope);
       }
@@ -3540,9 +3483,6 @@ const JsEval = (() => {
         }
         this.depth = d0;
       }
-      // (Not in the passes after the first of functions a call not
-      // followed may have run, `quiet`.)
-      if (this.quiet) return v;
       // The first value is remembered for the rewrite (and counted); a
       // string too long to be written back as a literal is not kept.
       if (node.vn === undefined) {
@@ -3681,9 +3621,10 @@ const JsEval = (() => {
           const ts = v.may.map(x => (x === MISSING ? 'undefined' : x === null ? 'object' : typeof x));
           if (ts.every(x => x === ts[0])) return ts[0];
         }
-        // (One known to be a string, `str`, or a string known in part: a
-        // string.)
-        if (isUnk(v)) return v.iv ? 'number' : v.str ? 'string' : unk(node);
+        // (A string known in part: a string. A value not known is not
+        // known to be one, whatever the model holds of it, `str`: what it
+        // holds of a value it does not know never decides a condition.)
+        if (isUnk(v)) return v.iv ? 'number' : unk(node);
         if (isT(v, 'part')) return 'string';
         if (v === null) return 'object';
         if (typeof v !== 'object') return typeof v;
@@ -3719,7 +3660,7 @@ const JsEval = (() => {
               try { this.touch(o); } finally { this.keyedArgs = false; }
             } else this.touch(o);
             if (idx) { if (+key < o.a.length) delete o.a[+key]; } else if (o.p) { o.p.delete(key); keysChanged(o.p); }
-          } else if (o === null || o === undefined) this.nullRef();
+          } else if (o === null || o === undefined) fail();
         }
         return true;
       }
@@ -3798,8 +3739,6 @@ const JsEval = (() => {
           k = target.computed ? this.ev(target.prop, scope) : target.prop.v;
         }
         if (ivZero(k)) k = 0;
-        // (`null[k] = v`, whatever `k` is: the engine throws.)
-        if (o === null || o === undefined) this.nullRef();
         if (lostObj(o)) this.intoLost(o, [v]);
         if (unkKey(k)) {
           if (lostObj(k)) this.convLost();
@@ -3810,10 +3749,8 @@ const JsEval = (() => {
           if (st && lostObj(o)) { this.lostFrom(o, [st, { a: [v], p: null }]); o.holes = true; if (o.a === undefined && !(st.a && st.a.length) && !(st.p && st.p.size) && this.oOf(v)) o.pure = true; }
           return;
         }
-        // (A write through a value not known: not followed. It may be
-        // `null`, unless it is an object whose state only is lost: the
-        // write may throw.)
-        if (isUnk(o)) { if (!lostObj(o)) { this.unfollowed++; this.mayThrow(); } this.convMaybe(k); return; }
+        // (A write through a value not known: not followed.)
+        if (isUnk(o)) { if (!lostObj(o)) this.unfollowed++; this.convMaybe(k); return; }
         this.setProp(o, k, v);
       }
     }
@@ -3839,9 +3776,8 @@ const JsEval = (() => {
     // properties (an object literal any number); what each holds is
     // counted (see `store`).
     setProp(o, k, v, literal) {
-      // (`undefined.x = 1` throws, for certain: the script ends there, or
-      // the `try` around it, `nullRef`.)
-      if (o === null || o === undefined) this.nullRef();
+      // (`undefined.x = 1` throws.)
+      if (o === null || o === undefined) fail();
       // The name, as the engine makes it (the script's own `toString`
       // first). A write that cannot be carried out leaves the object not
       // known (`anyKey`), as one to a name not known.
@@ -4036,7 +3972,7 @@ const JsEval = (() => {
       const fns = this.convOf(v);
       // (Not known: a call of a function not known, not followed, as
       // `toPrim` has it.)
-      if (!fns) { this.unfollowed++; this.reach++; return; }
+      if (!fns) { this.unfollowed++; return; }
       for (const f of fns) {
         let g = f;
         while (g && g.t === 'native' && g.of) g = g.of;
@@ -4229,8 +4165,7 @@ const JsEval = (() => {
             return r;
           }
         }
-        // (A value not known that is a string, `str`, joins as one.)
-        if (op === '+' && (typeof a === 'string' || typeof b === 'string' || isT(a, 'part') || isT(b, 'part') || (isUnk(a) && a.str) || (isUnk(b) && b.str))) return this.partial(a, b);
+        if (op === '+' && (typeof a === 'string' || typeof b === 'string' || isT(a, 'part') || isT(b, 'part'))) return this.partial(a, b);
         // (Its value not known: computed from where they came from, or,
         // a comparison, only depending on them. The expression that
         // fails takes them, `ev`.)
@@ -4308,7 +4243,7 @@ const JsEval = (() => {
         // (And which value it is, `u`: the same value written twice names
         // the same thing, `Vm.pieces`.)
         // (A number's digits only depend on where it came from.)
-        if (isUnk(v)) return [v.o || v.el ? { node: v.node, o: numLike(v) ? this.world.depend(v.o) : v.o || null, el: v.el || null, u: v } : { node: v.node, u: v }];
+        if (isUnk(v)) return [v.o || v.el ? { node: v.node, o: numLike(v) || numsIn(v) ? this.world.depend(v.o) : v.o || null, el: v.el || null, u: v } : { node: v.node, u: v }];
         if (isPrim(v)) return [toStr(v)];
         fail();
         return null;
@@ -4453,7 +4388,7 @@ const JsEval = (() => {
         return r;
       }
       const known = isT(f, 'fn') || isT(f, 'native');
-      if (!known) { this.miss(node); if (isUnk(f)) this.unfollowedCall(args, f); }
+      if (!known) { this.miss(node); if (isUnk(f)) this.unfollowedCall(args); }
       // (A function not known: its value is computed from its arguments,
       // as far as anyone can say, `tag`.)
       const none = () => (isUnk(f) ? this.computed(node, this.tOfAll(args)) : unk(node));
@@ -4463,13 +4398,6 @@ const JsEval = (() => {
         return none();
       } finally { this.b.release(args.held); }
     }
-
-    // A member of `null` or `undefined` read, written or deleted: the
-    // engine throws a TypeError, for certain (not a failure of the model,
-    // which would only be possible), while what the model holds is
-    // certain (`sure`). After a call not followed, which may have written
-    // the value: a failure of the model, not followed.
-    nullRef() { if (this.sure()) throw new Thrown(unk(this.engineNode)); fail(); }
 
     // `o.m(args)` / `o[k](args)`, `o` evaluated.
     methodCall(node, callee, o, scope) {
@@ -4493,7 +4421,7 @@ const JsEval = (() => {
         if (isT(o, 'arr')) this.lose(o);
         if (fns.length > 8) this.havoc(scope, false);
         else if (fns.length) this.branchUnknown(fns.map(f => ({ k: 'xcall', f, o, args, node })), true, scope);
-        this.unfollowedCall(args, o);
+        this.unfollowedCall(args);
         return unk(node);
       }
       if (isUnk(o) || unkKey(k)) {
@@ -4524,15 +4452,17 @@ const JsEval = (() => {
         // would convert: maybe.)
         if (!unkKey(k)) this.convMaybe(k);
         for (const x of args) this.convMaybe(x);
-        this.unfollowedCall(args, o);
+        this.unfollowedCall(args);
         // (A number's text, `toFixed` and the others: its digits only
         // depend on where the number came from, `failOp`.)
         if (isUnk(o) && (o.num || o.iv) && !unkKey(k) && NUM_TEXT.has(toStr(k))) return this.depends(node, this.oOfAll(args, o));
         // (Computed from what it was called on and with: `tag`. A string's
         // method on a value not known that is a string, the answer to a
         // request, is one the evaluator knows: `withOrigins`.)
-        // (A cut that is empty whatever the string: nothing, `emptyCut`.)
-        if (isUnk(o) && o.str && !lostObj(o) && !unkKey(k) && emptyCut(toStr(k), args)) return '';
+        // (A cut that is empty whatever the string: not known, as any
+        // other, but it holds nothing of where the string came from,
+        // `emptyCut`.)
+        if (isUnk(o) && o.str && !lostObj(o) && !unkKey(k) && emptyCut(toStr(k), args)) return unk(node);
         if (isUnk(o) && !lostObj(o) && !unkKey(k) && ((STRING_METHODS.has(toStr(k)) && (o.str || o.num)) || (ARRAY_METHODS.has(toStr(k)) && o.arr && !MUTATING.has(toStr(k))) || (o.arr && toStr(k) === 'reverse'))) return this.withOrigins(unk(node), o, args, toStr(k));
         return this.computed(node, this.tOfAll(args, o));
       }
@@ -4545,8 +4475,6 @@ const JsEval = (() => {
         this.runLayer(node, args.map(x => (typeof x === 'string' ? x : '')).join(''), 'document.write', scope, true);
         return undefined;
       }
-      // (A method of `null` or `undefined`: the engine throws.)
-      if (o === null || o === undefined) this.nullRef();
       if (isPrim(o) || isT(o, 'arr') || isT(o, 're')) {
         // (A method the script wrote on String.prototype or another: its
         // own function, called on this value.)
@@ -4564,7 +4492,7 @@ const JsEval = (() => {
       // (A string known in part: its methods give a value computed from
       // its pieces, `withOrigins`.)
       if (isT(o, 'part') && STRING_METHODS.has(key) && !(this.platform && this.builtinChanged(key, 'String'))) {
-        if (emptyCut(key, args)) return '';
+        if (emptyCut(key, args)) return unk(node);
         if (CALLS_BACK.has(key)) this.unfollowedCall(args);
         return this.withOrigins(unk(node), o, args, key);
       }
@@ -4577,16 +4505,16 @@ const JsEval = (() => {
         // change or call them.)
         if (args.some(x => isT(x, 'obj') || isT(x, 'arr') || isT(x, 'fn') || isT(x, 'native') || (isT(x, 'host') && x.proto))) this.unfollowedCall(args);
         const r = this.hostCall(o, key, args, node);
-        // (Not one the model has: what it changes outside the script is
-        // not followed (`unseen`), nor what it does with a host object it
-        // is handed, `reach`.)
-        if (!this.modelled) { this.unseen++; if (args.some(x => isT(x, 'host'))) this.reach++; }
         // (Not one the model has: counted. One it has may answer with a
-        // value not known, as the API would; and may throw, as the object
-        // does when what it reaches is not there (a file, a server), unless
-        // it is one that cannot, `COM_SAFE`.)
+        // value not known, as the API would; and may throw, as every host
+        // call may, but those that give what the model has whatever
+        // happened outside the script, `COM_QUIET`, a stream written with
+        // bytes and one read as text the model knows.)
         if (isUnk(r) && !this.modelled) this.miss(node, 'host:' + o.name.slice(0, 48) + '.' + key.slice(0, 32));
-        else if (o.com && !COM_SAFE.has(this.hostKind(o) + '.' + String(key).toLowerCase())) this.mayThrow();
+        else if (o.com) {
+          const ck = this.hostKind(o) + '.' + String(key).toLowerCase();
+          if (!(COM_QUIET.has(ck) || (ck === 'stream.write' && isT(args[0], 'bytes')) || (ck === 'stream.readtext' && typeof r === 'string'))) this.mayThrow();
+        }
         this.modelled = false;
         return r;
       }
@@ -4594,19 +4522,16 @@ const JsEval = (() => {
       // (A built-in's method the model does not have: `Object.assign`,
       // `Object.defineProperty`, `unhad`.)
       // (One the model does not have on another built-in, `Math.cbrt`:
-      // a call not followed, which may call what it is handed.)
+      // not known, and not followed.)
       const had = isUnk(f) && !f.unhad;
       if (had) this.unfollowedCall(args);
       else if ((f === undefined || isUnk(f)) && isT(o, 'native')) { const r = this.unmodelledBuiltin(args, MODEL_GLOBALS.has(o.name) ? o.name + '.' + key : null); if (r !== undefined) return r; }
-      else if (isUnk(f)) this.unfollowedCall(args, o);
       return had ? this.computed(node, this.tOfAll(args)) : unk(node);
     }
 
     // Code not known handed to what runs code (`eval`, `Function`, a
     // string timer): where it came from is run there.
-    // (Code not known can reach anything the script can: `reach`.)
     codeSink(node, code, api) {
-      this.reach++;
       if (!this.oOf(code)) return;
       this.world.run('eval', api, this.pieces(code), this.effOpt(node));
     }
@@ -4638,6 +4563,9 @@ const JsEval = (() => {
       if (isUnk(u) && u !== r && (NUM_FNS.has(name) || SEARCH_FNS.has(name))) u.num = true;
       else if (isUnk(u) && u !== r && (name === 'split' || name === 'match' || name === 'exec' || (arrIn && ARR_FNS.has(name)))) u.arr = true;
       else if (isUnk(u) && u !== r && STR_FNS.has(name)) u.str = true;
+      // (Numbers only: mapped by a built-in that gives a number, or cut
+      // from numbers only, `numsIn`.)
+      if (isUnk(u) && u !== r && u.arr && !Object.isFrozen(u) && ((name === 'map' && isT(args[0], 'native') && NUM_FNS.has(args[0].name)) || (numsIn(o) && (name === 'slice' || name === 'filter' || name === 'reverse')))) u.nums = true;
       return u;
     }
     failOrigins(o, args, name) {
@@ -4670,14 +4598,13 @@ const JsEval = (() => {
       else if (name && BUILTIN_READS.has(name)) done = true;
       if (!done) {
         this.unfollowed++;
-        if (args.some(reaches)) this.reach++;
         for (const x of args) {
           if (!x || typeof x !== 'object') continue;
           if (x.t === 'arr' || x.t === 'obj' || x.t === 're') this.lose(x);
           else if (!(isT(x, 'fn') || isT(x, 'native'))) this.unfollowedCall([x]);
         }
       }
-      this.maybeCalls(fns, 4, true);
+      this.maybeCalls(fns, 4);
       // (What those of Object give back: the object they were handed.)
       if (done && /^Object\.(?:assign|defineProperty|defineProperties|freeze|seal|preventExtensions)$/.test(name) && args[0] && typeof args[0] === 'object' && !isUnk(args[0])) return args[0];
       return undefined;
@@ -4688,10 +4615,8 @@ const JsEval = (() => {
     // does not see): each runs as an arm, on arguments not known (`n`
     // of them, and `arguments` not known), with `this` not known, until a
     // pass changes nothing; past LOOP_PASSES, what they can reach is not
-    // known. True when anything known became unknown. (`lost`: for a call
-    // that may have run them any number of times, a variable they write
-    // is not said to be what it held, `branchUnknown`'s `lost`.)
-    maybeCalls(fns, n, lost) {
+    // known. True when anything known became unknown.
+    maybeCalls(fns, n) {
       const arms = [];
       for (const f of fns) {
         if (!(isT(f, 'fn') || isT(f, 'native')) || arms.some(a => a.f === f)) continue;
@@ -4702,22 +4627,15 @@ const JsEval = (() => {
       }
       if (!arms.length) return false;
       let changed = false;
-      // (`lost`: what they compute is written back from their first pass
-      // only, as one call with arguments not known; the passes after it,
-      // on what that pass left, are not read for the rewrite, `quiet`.)
-      let quiet = false;
-      try {
-        for (let i = 0; ; i++) {
-          if (lost && i === 1) { this.quiet++; quiet = true; }
-          this.branchUnknown(arms, true, this.global, false, lost ? LOST_ARMS : undefined);
-          if (!this.lastChanged) return changed;
-          changed = true;
-          if (i >= LOOP_PASSES) {
-            for (const a of arms) { let g = a.f; while (g && g.t === 'native' && g.of) g = g.of; this.havoc((g && g.scope) || this.global, true); }
-            return true;
-          }
+      for (let i = 0; ; i++) {
+        this.branchUnknown(arms, true, this.global);
+        if (!this.lastChanged) return changed;
+        changed = true;
+        if (i >= LOOP_PASSES) {
+          for (const a of arms) { let g = a.f; while (g && g.t === 'native' && g.of) g = g.of; this.havoc((g && g.scope) || this.global, true); }
+          return true;
         }
-      } finally { if (quiet) this.quiet--; }
+      }
     }
 
     // Object.defineProperty(o, k, d) on an object of the script's: the
@@ -4831,7 +4749,7 @@ const JsEval = (() => {
           return (isT(r, 'obj') || isT(r, 'arr')) ? r : o;
         }
         this.miss(node);
-        if (isUnk(c)) this.unfollowedCall(args, c);
+        if (isUnk(c)) this.unfollowedCall(args);
         return unk(node);
       } catch (e) {
         this.depth = d0;
@@ -4851,9 +4769,10 @@ const JsEval = (() => {
       if (isUnk(o)) {
         this.mayThrow();
         this.convMaybe(k);
-        // (A string's length: a whole number, not below 0 nor past what
-        // any engine holds, `STR_LEN`.)
-        if (k === 'length') { const u = this.depends(node, o.o, true); if (o.str && !Object.isFrozen(u)) u.iv = [0, STR_LEN]; return u; }
+        // (Its length: a number that depends on it, its bounds not said:
+        // what the model holds of a value it does not know never decides
+        // a condition.)
+        if (k === 'length') return this.depends(node, o.o, true);
         // (A match's place: a number that depends on it.)
         if (k === 'index' && o.arr && !lostObj(o)) return this.depends(node, o.o, true);
         const ko = unkKey(k) ? this.world.depend(this.oOf(k)) : null;
@@ -4864,10 +4783,11 @@ const JsEval = (() => {
         if (lo && !unkKey(k)) return unk(node);
         // (An item of one written at a place not known may be another
         // item, or none: only maybe what it was given, `holes`.)
-        return this.tag(lo ? (!lo.pure ? this.computed(node, lo.o) : lo.holes ? this.tag(unk(node), this.world.maybe(this.world.derive(lo.o))) : this.derived(node, lo.o)) : this.derived(node, o.o), ko);
+        // (One that holds numbers only: a number, `numsIn`.)
+        const u = this.tag(lo ? (!lo.pure ? this.computed(node, lo.o) : lo.holes ? this.tag(unk(node), this.world.maybe(this.world.derive(lo.o))) : this.derived(node, lo.o)) : this.derived(node, o.o), ko);
+        if (numsIn(o) && isUnk(u) && u.o && !Object.isFrozen(u)) u.num = true;
+        return u;
       }
-      // (`null[k]`, whatever `k` is: the engine throws.)
-      if (o === null || o === undefined) this.nullRef();
       if (unkKey(k)) {
         if (lostObj(k)) this.convLost();
         // (Read at a place not known: from where that place came from,
@@ -4982,7 +4902,7 @@ const JsEval = (() => {
         if (key === 'exec' || key === 'test') return { t: 'native', name: key, fn: (t, a, n) => this.primMethod(o, key, a, n), p: new Map() };
         return unk(node);
       }
-      if (o === null || o === undefined) this.nullRef();
+      if (o === null || o === undefined) fail();
       // (A string known in part: its length depends on what is not known.)
       if (isT(o, 'part')) return key === 'length' ? this.depends(node, this.oOf(o), true) : /^\d+$/.test(key) ? this.derived(node, this.oOf(o)) : unk(node);
       return unk(node);
@@ -5054,7 +4974,7 @@ const JsEval = (() => {
     // comparator runs as the engine's callbacks do (`maybeCalls`).
     sortWith(o, cmp) {
       this.lose(o);
-      if (isT(cmp, 'fn') || isT(cmp, 'native')) this.maybeCalls([cmp], 2, true);
+      if (isT(cmp, 'fn') || isT(cmp, 'native')) this.maybeCalls([cmp], 2);
       else this.unfollowedCall([cmp]);
     }
 
@@ -5063,8 +4983,6 @@ const JsEval = (() => {
       if (typeof o === 'number') {
         if (key === 'toString') { const r = a[0] === undefined ? 10 : toNum(a[0]); if (!(r >= 2 && r <= 36)) fail(); return o.toString(r); }
         if (key === 'toFixed') return o.toFixed(Math.max(0, Math.min(20, toNum(a[0]) || 0)));
-        // (One the model does not have: what it is handed it may call.)
-        this.unfollowedCall(a, o);
         fail();
       }
       if (typeof o === 'string') {
@@ -5133,7 +5051,7 @@ const JsEval = (() => {
             if (!re.re.global) r.p = new Map([['index', m.index], ['input', o], ['groups', undefined]]);
             return r;
           }
-          default: this.miss(node, 'String#' + key.slice(0, 32)); this.unfollowedCall(a, o); fail();
+          default: this.miss(node, 'String#' + key.slice(0, 32)); fail();
         }
       }
       if (isT(o, 'arr')) {
@@ -5253,7 +5171,7 @@ const JsEval = (() => {
             if (key === 'every') return true;
             return undefined;
           }
-          default: this.miss(node, 'Array#' + key.slice(0, 32)); this.unfollowedCall(a, o); fail();
+          default: this.miss(node, 'Array#' + key.slice(0, 32)); fail();
         }
       }
       if (isT(o, 're')) {
@@ -5372,9 +5290,9 @@ const JsEval = (() => {
     //     .Get("Win32_Process").Create (exec); GetObject("script:URL")
     //     (load: a request whose answer runs).
     //   WScript
-    //     CreateObject, Sleep (no time passes), Quit (the script ends, when
-    //     it is reached whatever happens), Echo, ScriptFullName (the
-    //     script's own path: read back, its own bytes).
+    //     CreateObject, Sleep (no time passes), Quit (the evaluation goes
+    //     on), Echo, ScriptFullName (the script's own path: read back, its
+    //     own bytes).
     //
     // A member not listed gives a value not known, never undefined, and a
     // call to one is counted by name (`miss`).
@@ -5490,13 +5408,6 @@ const JsEval = (() => {
       return { at: node && typeof node.s === 'number' ? node.s : 0, layer: this.layerStack.length, when: this.visiting ? 'uncalled' : 'reached' };
     }
 
-    // The function running now may have left before here (a `return` in
-    // an arm): what it does from here on may not happen.
-    markLeft() {
-      const f = this.frame;
-      if (f && !f.mayLeft && f !== this.topFrame) { f.mayLeft = true; this.leftFrames++; }
-    }
-
     // A value as the pieces `World` reads (script-eval.js): its known text,
     // and for each part not known where it came from (a number's: what it
     // only depends on).
@@ -5512,7 +5423,7 @@ const JsEval = (() => {
         return v.p.map(x => (typeof x === 'string' ? (x.length > W ? x.slice(0, W) : x) : { o: x.o || null, el: x.el || null, id: this.idOf(x.u || x) }));
       }
       if (isUnk(v)) {
-        return [{ o: v.num ? this.world.depend(v.o) : v.o || null, el: v.el || (v.may && v.may.length && v.may.every(x => typeof x === 'string' && x.length <= 256) ? v.may : null), id: this.idOf(v) }];
+        return [{ o: v.num || numsIn(v) ? this.world.depend(v.o) : v.o || null, el: v.el || (v.may && v.may.length && v.may.every(x => typeof x === 'string' && x.length <= 256) ? v.may : null), id: this.idOf(v) }];
       }
       return [{ o: this.oOf(v), el: null }];
     }
@@ -5560,42 +5471,27 @@ const JsEval = (() => {
           break;
         case 'xhr':
           if (/^response(?:text|body|stream|xml)$/.test(key)) return this.answer(o, node, key === 'responsetext');
+          // (A request's state is not known, what the model holds of it
+          // never deciding a condition: a call not followed may have
+          // opened or sent it. Sent, it depends on the request alone.)
           if (key === 'readystate' && !this.isWinHttp(o)) {
-            const st = this.hg(o, H_REQ), n = this.hg(o, H_NEED);
-            if (st === GONE || n === GONE) return unk(node);
-            // (Its state not certain, `sure`: not known.)
-            if (!this.sure()) { if (!n || !n.st) return unk(node); } else {
-              if (!st) return 0;
-              if (!n) return 1;
-            }
-            if (n.ready === 'yes') return this.sure() ? 4 : this.depends(node, n.ns.length ? n.ns.slice() : null, true);
+            const n = this.hg(o, H_NEED);
+            if (!n || n === GONE || !n.st) return unk(node);
             // (Asked while it may still be on its way: a loop that waits
-            // for 4 ends when the answer is there, after which it is. What
-            // it is depends on the request alone.)
-            this.hs(o, H_NEED, Object.assign({}, n, { ready: 'yes' }));
+            // for 4 ends when the answer is there, after which it is.)
+            if (n.ready !== 'yes') this.hs(o, H_NEED, Object.assign({}, n, { ready: 'yes' }));
             return this.depends(node, n.ns.length ? n.ns.slice() : null, true);
           }
-          // (The status of the answer: it depends on the request alone.
-          // Read where it was not seen sent, the object may throw: a call
-          // not followed may have sent it, and a read of a host object's
-          // state never ends the evaluation.)
+          // (The status of the answer: it depends on the request alone.)
           if (key === 'status' || key === 'statustext') {
-            const sent = this.hgAll(o, H_NEED);
-            if (sent === GONE || sent.some(x => !x || !x.st)) this.mayThrow();
             const a = this.answer(o, node, false);
             return isUnk(a) && a.o ? this.depends(node, a.o, key === 'status') : a;
           }
           break;
         case 'stream': {
-          // (What a property the script did not set reads; where its
-          // state is not certain, `sure`, not known.)
-          if (/^(?:type|charset|position|size|eos|lineseparator)$/.test(key) && !this.sure()) return unk(node);
-          if (key === 'type') return 2;
-          if (key === 'charset') return 'Unicode';
-          if (key === 'position') { const p = this.posOf(o); return typeof p === 'number' ? p : unk(node); }
-          if (key === 'size') { const b = this.bufOf(o); return b === undefined ? 0 : b && b.b ? b.b.length : this.depends(node, b && b.o, true); }
-          if (key === 'eos') { const b = this.bufOf(o), p = this.posOf(o); return p === END ? true : b && b.b && typeof p === 'number' ? p >= b.b.length : unk(node); }
-          if (key === 'lineseparator') return -1;
+          // (A property the script did not set: not known, what the model
+          // holds of the object's state never deciding a condition.)
+          if (/^(?:type|charset|position|size|eos|lineseparator)$/.test(key)) return unk(node);
           // (A method read without its parentheses is called: COM's
           // property get of a method, which JScript makes.)
           if (key === 'readtext' || key === 'read') { const r = this.streamCall(o, key, [], node); this.modelled = false; return r; }
@@ -5608,8 +5504,10 @@ const JsEval = (() => {
           if (key === 'path' || key === 'shortpath') return o.p.get(H_VALUE);
           break;
         case 'fso-ts': {
+          // (Read from a text the model holds, its own bytes or what the
+          // script wrote: whether it is at its end, as ReadLine reads it.)
           const ts = this.hg(o, H_TS);
-          if (key === 'atendofstream' && ts && ts !== GONE && typeof ts.text === 'string' && this.sure(true)) return ts.pos >= ts.text.length;
+          if (key === 'atendofstream' && ts && ts !== GONE && typeof ts.text === 'string') return ts.pos >= ts.text.length;
           if (key === 'readall' || key === 'readline') { const r = this.tsCall(o, key, [], node); this.modelled = false; return r; }
           break;
         }
@@ -5634,7 +5532,9 @@ const JsEval = (() => {
           if (key === 'getobject') return this.getObject(args, node);
           if (key === 'sleep') { this.sleep(node); return undefined; }
           if (key === 'echo') return undefined;
-          if (key === 'quit') return this.quit();
+          // (`Quit`: the script ends there, as the engine has it; the
+          // evaluation goes on, what follows taken to run.)
+          if (key === 'quit') return undefined;
           break;
         case 'xhr': return this.xhrCall(o, key, args, node);
         case 'stream': return this.streamCall(o, key, args, node);
@@ -5686,13 +5586,12 @@ const JsEval = (() => {
             const vb = args[3];
             if (vb !== undefined && vb !== '') opt.verb = typeof vb === 'string' ? vb : ScriptEval.UNKNOWN_TEXT;
             W.run('exec', 'Shell.Application.ShellExecute', line, opt);
-            this.unseen++;
             return undefined;
           }
           break;
         case 'wmi': if (key === 'get' && typeof args[0] === 'string' && /^win32_process$/i.test(args[0])) return this.newHost('wmi-process'); break;
         case 'wmi-process':
-          if (key === 'create') { W.run('exec', 'Win32_Process.Create', this.pieces(args[0]), this.effOpt(node)); this.unseen++; return unk(node); }
+          if (key === 'create') { W.run('exec', 'Win32_Process.Create', this.pieces(args[0]), this.effOpt(node)); return unk(node); }
           break;
         case 'domdoc': if (key === 'createelement') return this.newHost('dom-element'); break;
         default: break;
@@ -5723,21 +5622,10 @@ const JsEval = (() => {
         const opt = this.effOpt(node);
         const ei = W.effect('load', 'GetObject', [[s]], opt);
         if (n) W.use(n, 'eval', ei, { as: 'code', api: 'GetObject', when: opt.when });
-        return unk(node);
       }
+      // (The object it gives, as any other moniker's.)
       if (typeof s === 'string') return this.newHost('getobject:' + s.toLowerCase());
       return unk(node);
-    }
-
-    // `WScript.Quit`: the script ends, wherever it stands (a `try` does
-    // not catch it). Reached only maybe (in a branch or a loop pass not
-    // known to run, after a place its function may have left at): what
-    // follows may not run (`mayEnded`).
-    quit() {
-      if (this.visiting) return undefined;
-      if (this.specDepth === 0 && this.leftFrames === 0 && !this.mayEnded && !this.frame.maybeRet) throw QUIT;
-      this.mayEnded = true;
-      return undefined;
     }
 
     // `WScript.Sleep`: the script waits; a request sent asynchronously
@@ -5826,8 +5714,6 @@ const JsEval = (() => {
         p = out;
       }
       this.world.run('exec', api, p, this.effOpt(node));
-      // (What the program does to the files is not followed.)
-      this.unseen++;
     }
 
     isWinHttp(o) { return o.name.includes('winhttp'); }
@@ -5850,19 +5736,17 @@ const JsEval = (() => {
       const unopened = all !== GONE && sts.length < all.length;
       if (key === 'setrequestheader') {
         if (!sts) return undefined;
-        // (Before `open`: the object throws, `sure`.)
-        if (!sts.length) { this.throwIf(node); return undefined; }
+        // (Before `open`: the object throws; the evaluation goes on.)
+        if (!sts.length) return undefined;
         if (sts.length === 1 && !unopened && sts[0].headers.length < 16) this.hs(o, H_REQ, Object.assign({}, sts[0], { headers: sts[0].headers.concat([[this.pieces(args[0]), this.pieces(args[1])]]) }));
         return undefined;
       }
       if (key === 'send') {
         if (!sts) { this.modelled = false; return unk(node); }
-        // (Not opened: the object throws, `sure`; else what it sends is
-        // not known.)
-        if (!sts.length) { this.throwIf(node); this.hs(o, H_NEED, unk(LOST)); return undefined; }
+        // (Not opened, as far as the model has seen: what it sends is not
+        // known, and the evaluation goes on.)
+        if (!sts.length) { this.hs(o, H_NEED, unk(LOST)); return undefined; }
         const opt = this.effOpt(node);
-        // (One that may not have been opened throws there.)
-        if (unopened) this.mayThrow();
         const body = args.length && args[0] !== undefined && args[0] !== null ? this.pieces(args[0]) : null;
         const ns = [];
         let async = false, unsure = false;
@@ -5893,7 +5777,8 @@ const JsEval = (() => {
         // goes on: for one sent synchronously, with readyState 4 by the
         // end of `send`; for one sent asynchronously, while the script
         // waits (`sleep`) or, in a page, once its scripts have run.)
-        this.call(h, undefined, [], node);
+        // (What it throws is the request's: the script goes on.)
+        try { this.call(h, undefined, [], node); } catch (e) { if (!(e instanceof Thrown || e === FAIL)) throw e; this.mayThrow(); }
         return undefined;
       }
       if (key === 'getresponseheader' || key === 'getallresponseheaders') return this.answer(o, node, true);
@@ -5965,52 +5850,45 @@ const JsEval = (() => {
     setPos(o, p) { this.hs(o, 'position', typeof p === 'number' ? p : p === END ? { t: 'unk', node: LOST, end: true } : unk(LOST)); }
     typeOf(o) { const v = o.p.get('type'); if (v === undefined) return 2; const n = comNum(v); return n === 1 || n === 2 ? n : null; }
 
-    // A property of a stream set by the script: Type only at its start
-    // (elsewhere the object throws); Charset, where it is not at its start,
-    // not known what it does. The value it then holds.
+    // A property of a stream set by the script: the value it then holds.
+    // (Type and Charset as set, wherever the stream stands: what the
+    // model holds of its state never decides that the object throws.)
     streamSet(o, key, v) {
-      if (key !== 'type' && key !== 'charset' && key !== 'position') return v;
+      if (key !== 'position') return v;
       const open = this.hgAll(o, H_OPEN);
       const isOpen = open !== GONE && open.every(x => x === true);
       if (!isOpen) return v;
-      const p = this.posOf(o);
-      if (key === 'position') {
+      {
         const b = this.bufOf(o);
         const n = comNum(v);
         // (Past its end: not known what the object does.)
         if (typeof n !== 'number' || n < 0 || (b && b.b && n > b.b.length) || (b && !b.b && n !== 0)) return unk(LOST);
         return n;
       }
-      if (p === 0) return v;
-      if (key === 'type' && typeof p === 'number') this.throwIf(LOST);
-      this.mayThrow();
-      return unk(LOST);
     }
 
     streamCall(o, key, args, node) {
       const W = this.world;
       const open = this.hgAll(o, H_OPEN);
+      // (Whether the object throws, open twice, used when closed, handed
+      // the other kind of data, is not decided from what the model holds
+      // of its state: the call may throw, as every host call may
+      // (`methodCall`), and the evaluation goes on.)
       if (key === 'open') {
-        // (Open already: the object throws. With a source: not followed.)
-        if (open !== GONE && open.every(x => x === true)) this.throwIf(node);
-        else if (open === GONE || open.includes(true)) this.mayThrow();
+        // (With a source: not followed.)
         this.hs(o, H_OPEN, true);
         this.hs(o, H_BUF, args.length && args[0] !== undefined && args[0] !== null ? { st: true, o: null } : { st: true, b: new Uint8Array(0) });
         this.setPos(o, 0);
         return undefined;
       }
-      // (Not open: the object throws, `sure`; else what it holds is not
+      // (Not open, as far as the model has seen: what it holds is not
       // known.)
-      if (open !== GONE && !open.includes(true)) { this.throwIf(node); this.hs(o, H_OPEN, unk(LOST)); this.hs(o, H_BUF, unk(LOST)); this.setPos(o, null); }
-      else if (open === GONE || open.some(x => x !== true)) this.mayThrow();
+      if (open !== GONE && !open.includes(true)) { this.hs(o, H_OPEN, unk(LOST)); this.hs(o, H_BUF, unk(LOST)); this.setPos(o, null); }
       if (key === 'close') { this.hs(o, H_OPEN, false); this.hs(o, H_BUF, undefined); this.setPos(o, 0); return undefined; }
       const buf = this.bufOf(o);
       const known = !!(buf && buf.b);
       const pos = this.posOf(o);
       const type = this.typeOf(o);
-      // (The kind of data a call needs: the other kind, it throws; a kind
-      // not known, it may.)
-      const needs = (t) => { if (type === null) { this.mayThrow(); return false; } if (type !== t) { this.throwIf(node); return false; } return true; };
       // Bytes `b` written at the place, over what is there.
       const put = (b) => {
         const h = buf.b;
@@ -6043,17 +5921,15 @@ const JsEval = (() => {
           return undefined;
         }
         case 'write': {
-          if (!needs(1)) { putUnknown(this.oOf(args[0])); return undefined; }
           const d = args[0];
-          // (A string is not the bytes `Write` takes.)
-          if (typeof d === 'string') { this.throwIf(node); putUnknown(null); return undefined; }
-          if (isUnk(d) && d.str) this.mayThrow();
+          // (A string is not the bytes `Write` takes: what it holds there
+          // is not known.)
+          if (typeof d === 'string') { putUnknown(null); return undefined; }
           if (known && typeof pos === 'number' && pos <= buf.b.length && isT(d, 'bytes')) { put(d.b); return undefined; }
           putUnknown(isT(d, 'bytes') ? null : this.oOf(d));
           return undefined;
         }
         case 'writetext': {
-          if (!needs(2)) { putUnknown(this.oOf(args[0])); return undefined; }
           const s = args[0];
           const cs = String(o.p.get('charset') || 'Unicode').toLowerCase();
           const line = comNum(args[1]) === 1;
@@ -6074,7 +5950,6 @@ const JsEval = (() => {
           return undefined;
         }
         case 'read': case 'readtext': {
-          if (!needs(key === 'read' ? 1 : 2)) return unk(node);
           const n = args.length ? comNum(args[0]) : -1;
           if (n === null || n < -2 || (n === -2 && key === 'read')) return this.unsure(o, key, node);
           if (!known) {
@@ -6124,14 +5999,8 @@ const JsEval = (() => {
         }
         case 'savetofile': {
           const p = this.pieces(args[0]);
-          // (Without 2, adSaveCreateOverWrite, a file that is there
-          // already is not written: the object throws.)
-          // (One the script did not write is taken not to be there.)
-          const ow = comNum(args[1]);
-          if (ow !== 2) {
-            const f = W.file(p);
-            if (f && f.states.length) { if (!f.may && ow !== null) this.throwIf(node, true); else this.mayThrow(); }
-          }
+          // (Whether a file is there already, which it would not write
+          // over without 2, adSaveCreateOverWrite, is not judged.)
           W.write('ADODB.Stream.SaveToFile', p, known ? { bytes: buf.b } : { o: buf.o }, this.effOpt(node));
           return undefined;
         }
@@ -6150,8 +6019,6 @@ const JsEval = (() => {
         case 'copyto': {
           const d = args[0];
           if (!(isT(d, 'host') && d.com && this.hostKind(d) === 'stream')) break;
-          const dOpen = this.hgAll(d, H_OPEN);
-          if (dOpen !== GONE && !dOpen.includes(true)) this.throwIf(node);
           const n = args.length > 1 ? comNum(args[1]) : -1;
           // (From its end: nothing is copied.)
           if (pos === END || (known && typeof pos === 'number' && pos >= buf.b.length)) return undefined;
@@ -6257,15 +6124,9 @@ const JsEval = (() => {
           return f;
         }
         case 'createtextfile': {
-          const p = this.pieces(args[0]);
-          // (Not told to overwrite, a file that is there already: the
-          // object throws, or, the default not being sure, may.)
-          const ow = args.length > 1 ? comBool(args[1]) : undefined;
-          if (ow !== true) {
-            const f = W.file(p);
-            if (f && f.states.length) { if (!f.may && ow === false) this.throwIf(node, true); else this.mayThrow(); }
-          }
-          return this.textStream(p, 'w', node);
+          // (Whether a file is there already, which it would not write
+          // over unless told, is not judged.)
+          return this.textStream(this.pieces(args[0]), 'w', node);
         }
         case 'opentextfile': {
           const m = comNum(args[1]);
@@ -6349,7 +6210,6 @@ const JsEval = (() => {
       if (!ts || ts === GONE) { this.modelled = false; return unk(node); }
       if (ts.mode !== 'r') {
         if (key === 'write' || key === 'writeline' || key === 'writeblanklines') {
-          if (ts.done) this.throwIf(node);
           const add = key === 'writeblanklines' ? [typeof args[0] === 'number' && args[0] >= 0 && args[0] <= 4096 ? '\r\n'.repeat(args[0]) : { o: null }] : this.pieces(args[0], true).concat(key === 'writeline' ? ['\r\n'] : []);
           let len = ts.len;
           for (const x of add) if (typeof x === 'string') len += x.length;
@@ -6393,7 +6253,8 @@ const JsEval = (() => {
       let pos = ts.pos, r;
       if (key === 'readall') { r = t.slice(pos); pos = t.length; }
       else if (key === 'readline' || key === 'skipline') {
-        if (pos >= t.length) { this.throwIf(node, true); return unk(node); }
+        // (Past its end: not known; the evaluation goes on.)
+        if (pos >= t.length) return unk(node);
         let e = t.indexOf('\n', pos);
         if (e < 0) e = t.length;
         r = t.slice(pos, e > pos && t[e - 1] === '\r' ? e - 1 : e);
@@ -7320,7 +7181,7 @@ const JsEval = (() => {
     const vm = new Vm(budget);
     if (opts.self instanceof Uint8Array && opts.self.length <= budget.maxString) vm.selfBytes = opts.self;
     const progs = [];
-    let stopped = null, quit = false;
+    let stopped = null;
     const savedVm = RUN_VM;
     RUN_VM = vm;
     try {
@@ -7332,26 +7193,36 @@ const JsEval = (() => {
       for (const prog of progs) {
         vm.currentProg = prog;
         vm.depth = 0;
-        // (`WScript.Quit`: the script ends; nothing after it runs.)
-        try { vm.runProgram(prog, vm.global); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL) continue; if (e === QUIT) { quit = true; break; } throw e; }
+        try { vm.runProgram(prog, vm.global); } catch (e) { vm.depth = 0; if (e instanceof Thrown || e === FAIL) continue; throw e; }
       }
       // A page's `onload` handler, once its scripts have run, as the page
       // calls it (an HTA's `window.onload = main`); then the handlers of
       // requests sent asynchronously. Windows Script Host calls neither:
       // the script ends with its last statement.
-      if (!quit && opts.page) {
+      // (Each as a function nothing called is visited: its arguments not
+      // known, within the steps of a visit, what it cannot follow ending
+      // it alone; the evaluation goes on whatever it does.)
+      if (opts.page) {
         const w = vm.globalObj;
         const h = w && w.p.has('onload') ? w.p.get('onload') : vm.global.vars.get('onload');
         const hs = [];
         if (isT(h, 'fn') || isT(h, 'native')) hs.push([h, null]);
         for (const o of vm.pending) { const f = o.p.get('onreadystatechange'); if (!vm.isWinHttp(o) && (isT(f, 'fn') || isT(f, 'native'))) hs.push([f, o]); }
         vm.pending = [];
-        for (const [f, o] of hs) {
-          if (o) { const n = vm.hg(o, H_NEED); if (n && n !== GONE && n.ready !== 'yes') vm.hs(o, H_NEED, Object.assign({}, n, { ready: 'yes' })); }
-          vm.currentProg = progs[0];
-          vm.depth = 0;
-          try { vm.call(f, undefined, [], vm.engineNode); } catch (e) { vm.depth = 0; if (e === QUIT) { quit = true; break; } if (!(e instanceof Thrown || e === FAIL)) throw e; }
-        }
+        budget.capped(ScriptEval.VISIT_STEPS, () => {
+          for (const [f, o] of hs) {
+            if (o) { const n = vm.hg(o, H_NEED); if (n && n !== GONE && n.ready !== 'yes') vm.hs(o, H_NEED, Object.assign({}, n, { ready: 'yes' })); }
+            vm.currentProg = progs[0];
+            vm.depth = 0;
+            const args = isT(f, 'fn') ? f.params.map(p => unk({ k: 'id', name: p, s: 0, e: 0 })) : [];
+            try { vm.call(f, undefined, args, vm.engineNode); } catch (e) {
+              vm.depth = 0;
+              vm.failO = null;
+              if (e instanceof BudgetError && budget.kind === 'model') { budget.spent = null; budget.kind = null; continue; }
+              if (!(e instanceof Thrown || e === FAIL)) throw e;
+            }
+          }
+        });
       }
       // One function never called, its arguments unknown. What it cannot
       // follow (`model`) ends that function's visit only.
@@ -7429,7 +7300,6 @@ const JsEval = (() => {
         // (script-eval.js, `World`): the run's, on its first program.
         const world = pi === 0 ? vm.world.result() : { effects: [], needs: [], more: { effects: 0, needs: 0, files: 0 } };
         const counts = vm.counts(prog);
-        if (quit) counts.quit = true;
         return { text, layers, resolved: rw.resolved.concat(codes), stopped, computedKeys: rw.keys, counts, effects: world.effects, needs: world.needs, worldMore: world.more };
       });
     } finally { budget.endRewrite(rb); }

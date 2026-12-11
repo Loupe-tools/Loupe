@@ -2482,7 +2482,6 @@ Object.assign(EncodedContentDetector.prototype, {
       notModeled: (c.notModeled || []).slice(0, 12),
       loopsCut: c.loopsCut || 0,
       armsSkipped: c.armsSkipped || 0,
-      quit: !!c.quit,
       effectsLeft: sum(more.effects) + Math.max(0, all.length - effects.length),
       needsLeft: sum(more.needs) + Math.max(0, (cand.needs || []).length - needs.length),
       cut: ScriptEval.worldCut(Object.assign({}, more, { statements: said.left || 0 })),
