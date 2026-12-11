@@ -734,6 +734,10 @@ test.describe('contents scan order', () => {
       }, { how, files });
       await open(page, 'P.zip', first);
       await page.waitForFunction(() => (window as any).__fired, null, { timeout: 60_000 });
+      // The read notes whether it saw the load once it has: a drill-down's
+      // load starts a few turns after its click (`openInnerFile`), so the
+      // page can look idle in between.
+      await page.waitForFunction(() => (window as any).__loadSeen !== undefined, null, { timeout: 60_000 });
       await shown(page);
       expect(await page.evaluate(() => (window as any).__loadSeen)).toBe(true);
       if (how === 'drill') {
