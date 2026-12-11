@@ -2066,7 +2066,8 @@ extendApp({
   //   Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y   undo, redo
   //
   // A chord with AltGraph (or Ctrl with Alt: AltGr on Windows) and text
-  // being composed (an input method) are never shortcuts.
+  // being composed (an input method) are never shortcuts. A key held
+  // down removes one step, not one for each repeat.
 
   // macOS or iOS: the one place the scratchpad asks (a test overrides it
   // on the app).
@@ -2146,7 +2147,7 @@ extendApp({
           else act = () => this._scratchGo(s, s.current + d);
           break;
         }
-        case 'Backspace': if (!field && !inPicker && !e.shiftKey && st) act = () => this._scratchRemoveStep(s, st.id); break;
+        case 'Backspace': if (!field && !inPicker && !e.shiftKey && !e.repeat && st) act = () => this._scratchRemoveStep(s, st.id); break;
         default: break;
       }
     } else if (!e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) {
@@ -2161,7 +2162,7 @@ extendApp({
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         const i = this._scratchIndex(s, cst);
         act = () => this._scratchGo(s, i + (e.key === 'ArrowUp' ? -1 : 1));
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && cst) act = () => this._scratchRemoveStep(s, cst.id);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && cst && !e.repeat) act = () => this._scratchRemoveStep(s, cst.id);
       else if (e.key === 'Enter') act = () => this._scratchEnterCard(s, cardEl);
     }
     if (act && !this._scratchPageOverlay(s)) {

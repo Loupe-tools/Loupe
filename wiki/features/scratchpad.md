@@ -64,6 +64,26 @@ To decode part of an output where it stands, select it. The card's foot then off
 
 A decode added this way puts what the selection decodes to in its place and leaves the rest of the text alone. That is how you peel a blob in the middle of a line, or a run such as `"…" + [char]0x41 + …`.
 
+## Undo and keys
+
+**Undo** and **Redo** in the toolbar take back any change to the steps: add, remove, move, on/off, a parameter, a hand edit, Auto. Their tooltips name the change.
+
+| Keys | What they do |
+|---|---|
+| <kbd>Alt</kbd>+<kbd>N</kbd>, <kbd>A</kbd>, <kbd>O</kbd>, <kbd>D</kbd> | Add a step, Auto, Open in analyser, decode the selection |
+| <kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd>, or <kbd>↑</kbd> / <kbd>↓</kbd> on a step | The step before or after |
+| <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd> | Move the step |
+| <kbd>Alt</kbd>+<kbd>Backspace</kbd>, or <kbd>Delete</kbd> on a step | Remove the step |
+| <kbd>Enter</kbd> on a step | Into its fields, or back to the one <kbd>Esc</kbd> left |
+| <kbd>Esc</kbd> | Close the step list, or leave a field for its step |
+| <kbd>Ctrl</kbd>+<kbd>Z</kbd>; <kbd>Ctrl</kbd>+<kbd>Y</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Undo; redo |
+
+- **In a text field** <kbd>Backspace</kbd>, the arrows and <kbd>Ctrl</kbd>+<kbd>Z</kbd> are the field's own. Press <kbd>Esc</kbd> first.
+- **On a Mac** use <kbd>Option</kbd> for <kbd>Alt</kbd> and <kbd>Cmd</kbd> for <kbd>Ctrl</kbd>. In a text field the <kbd>Option</kbd> letters type characters, so they are not shortcuts there.
+- **Text typed into the input** is undone in the input itself. An input replaced whole (**Load a file**, a paste on the page) comes back with **Undo**.
+- **The history** keeps the last 100 changes within a memory budget ([limits](../security/scan-and-tool-limits.md#scratchpad)). A change too large for it says so: it cannot be undone.
+- **Settings → Help** lists the keys too.
+
 ## Auto
 
 **Auto** (<kbd>Alt</kbd>+<kbd>A</kbd>) runs Loupe's own decoders on the current output and lays what they find down as ordinary steps. In the table, a span is a stretch of encoded or obfuscated text.

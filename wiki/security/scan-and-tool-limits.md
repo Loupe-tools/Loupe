@@ -56,8 +56,10 @@ These bound one contents scan, containers inside containers included.
 | `SCRATCH_MAX_BYTES` | 32 MiB | Output of one step: over it the step fails and the steps after it wait |
 | `SCRATCH_MAX_STEPS` | 100 | Steps in one recipe |
 | `SCRATCH_AUTO_BYTES` | 4 MiB | Text that **Auto** and the **Loupe: …** steps hand to the decoders: a longer one is refused |
+| `SCRATCH_HISTORY_BYTES` | 64 MiB | What one scratchpad's undo history holds: every string (2 bytes a character) and byte array of its entries, a replaced input among them |
 
 - A decompression step is also under `MAX_UNCOMPRESSED`, and the decoder pass of **Auto** under its 60 s deadline.
+- The undo history also keeps at most 100 entries. Past either bound the oldest go; a change whose own entry is over the budget empties the history and says it cannot be undone.
 - [Scratchpad](../features/scratchpad.md) says what it never does (run the text, store it) and how it refuses a slow regular expression.
 
 ## MCP server
