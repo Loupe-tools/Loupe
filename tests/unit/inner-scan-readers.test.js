@@ -411,3 +411,58 @@ test('a file opened while the scan reads a file it then analyses (after its gate
     }
   });
 });
+
+test('an Inno Setup installer started again twice and three times ends as undisturbed, and leaves the load\'s budgets where an undisturbed scan does', { timeout: 900000 }, async () => {
+  // The installer's files lie in one zlib chunk, read through a decoder
+  // the reader keeps between them (and its last file, and which chunks'
+  // ends it read); a ZIP among them holds a script. Each time the
+  // installer is left, its scan lets its copies go and starts again: what
+  // the thrown-away run's reads charged is given back, and the reader lets
+  // go of what they left it, so the budgets end where an undisturbed
+  // scan's do.
+  const { loadModules } = require('../helpers/load-bundle.js');
+  const IB = require('../helpers/inno-builder.js');
+  const { INNO_LAYOUTS } = loadModules(['src/renderers/inno-layouts.js'], { expose: ['INNO_LAYOUTS'] });
+  const vbs = VBS();
+  const parts = [['notes.txt', Buffer.from('notes a\n')], ['B.zip', Z.zip([['b1.vbs', vbs], ['b2.txt', 'notes b\n']])], ['f.dat', Buffer.alloc(200000, 0x20)], ['c.vbs', vbs]];
+  const data = Buffer.concat(parts.map(p => p[1]));
+  let at = 0;
+  const locations = parts.map(([, d]) => { const l = { chunk: 0, sub: at, size: d.length, flags: ['ChunkCompressed'], sha: IB.sha(d) }; at += d.length; return l; });
+  const exe = IB.build(INNO_LAYOUTS, {
+    id: 'Inno Setup Setup Data (6.7.0)',
+    header: { strings: { AppName: 'restart test' }, fields: { CompressMethod: 'cmZip' } },
+    entries: { files: parts.map(([name], i) => ({ s: { DestName: '{app}\\' + name }, f: { LocationEntry: i } })) },
+    chunks: [{ method: 'zlib', data }],
+    locations,
+  }).bytes;
+  await stopsThread(async (ask) => {
+    const other = OTHER();
+    const name = 'setup.exe', bytes = ab(exe);
+    const ref = await ask({ name, bytes, other });
+    assert.ok(ref.ok, ref.error);
+    assert.equal(ref.state, 'done');
+    const root = JSON.parse(ref.root);
+    assert.ok(files(root).some(c => c.name === 'c.vbs' && c.severity !== 'low'), JSON.stringify(files(root).map(c => [c.name, c.severity])));
+    assert.ok(ref.budgets.bytes > 200000 && ref.budgets.decoded > 200000, JSON.stringify(ref.budgets));
+    let restarted = 0;
+    for (const times of [2, 3]) {
+      for (const [kind, count] of [['gate', ref.gates], ['analysis', ref.analyses]]) {
+        for (let k = 1; k <= count; k++) {
+          const where = `${kind} ${k}, ${times} times`;
+          const r = await ask({ name, bytes, other, plan: { kind, k, times, how: 'back-at-once', room: 0 } });
+          assert.ok(r.ok, where + ': ' + r.error);
+          assert.equal(r.state, 'done', where);
+          assert.equal(r.root, ref.root, where);
+          assert.deepEqual(r.spent, ref.spent, where);
+          assert.deepEqual([r.budgets.entries, r.budgets.bytes], [ref.budgets.entries, ref.budgets.bytes], where + ': ' + JSON.stringify([r.budgets, ref.budgets]));
+          assert.ok(r.budgets.decoded >= ref.budgets.decoded, where + ': ' + JSON.stringify([r.budgets, ref.budgets]));
+          if (r.again === times) {
+            restarted++;
+            assert.deepEqual(r.budgets, ref.budgets, where);
+          }
+        }
+      }
+    }
+    assert.ok(restarted >= 6, restarted + ' started again each time they were left');
+  });
+});

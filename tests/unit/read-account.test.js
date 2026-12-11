@@ -10,7 +10,8 @@
 // Every reader whose `read` charges a load budget: ZIP members (the
 // archive budget), 7z members (the archive budget, the decode budget and
 // its `again`), cabinet members (the decode budget and the clock it keeps)
-// and NSIS installers' files (the archive and the decode budget). Each is
+// and NSIS and Inno Setup installers' files (the archive and the decode
+// budget). Each is
 // read with an account while a stranger charges the same budgets in the
 // middle of the read; what the account holds is what the same read charges
 // alone, and given back, the budgets hold the stranger's charges only.
@@ -24,6 +25,7 @@ const { loadModules } = require('../helpers/load-bundle.js');
 const P = require('../helpers/pe-builder.js');
 const S = require('../helpers/sevenz-craft.js');
 const C = require('../helpers/cab-builder.js');
+const IB = require('../helpers/inno-builder.js');
 
 const FILES = [
   'src/constants.js', 'src/hashes.js', 'src/mitre.js', 'src/trusted-cas.js', 'src/binary-reader.js',
@@ -35,11 +37,12 @@ const FILES = [
   'src/renderers/dotnet-metadata.js', 'src/renderers/dotnet-resources.js', 'src/renderers/dotnet-assembly.js',
   'src/codecs/codec-budget.js', 'src/codecs/lzma.js', 'src/codecs/filters.js', 'src/codecs/xz.js', 'src/codecs/bzip2.js',
   'src/codecs/inflate.js', 'src/codecs/sevenz-folder.js', 'src/renderers/seven7-renderer.js', 'src/renderers/sevenz-members.js',
-  'src/renderers/sevenz-sfx.js', 'src/renderers/nsis-installer.js', 'src/exe-wrappers.js', 'src/exe-contents.js',
+  'src/renderers/sevenz-sfx.js', 'src/renderers/nsis-installer.js', 'src/renderers/inno-layouts.js', 'src/renderers/inno-installer.js',
+  'src/exe-wrappers.js', 'src/exe-contents.js',
   'src/renderers/pe-renderer.js', 'src/report-facts.js', 'src/verdict.js', 'src/renderers/cab-renderer.js',
 ];
 const ctx = loadModules(FILES, {
-  expose: ['PeRenderer', 'SevenZRenderer', 'CabRenderer', 'ArchiveBudget', 'CodecBudget', 'InnerFiles', 'JSZip', 'PARSER_LIMITS'],
+  expose: ['PeRenderer', 'SevenZRenderer', 'CabRenderer', 'ArchiveBudget', 'CodecBudget', 'InnerFiles', 'JSZip', 'PARSER_LIMITS', 'INNO_LAYOUTS'],
 });
 const { ArchiveBudget, CodecBudget, InnerFiles, JSZip } = ctx;
 
@@ -415,6 +418,84 @@ test('NSIS: files read with an account out of a solid stream, a stranger chargin
   assert.equal(again.of(L.decode).used, cost.used);
 });
 
+// ── Inno Setup ──────────────────────────────────────────────────────────
+//
+// An installer whose files lie in one zlib chunk, decoded front to back by
+// a decoder kept between reads, then a stored chunk; its Setup program, a
+// file of its own block. Every read charges the archive budget (what is
+// handed out) and the decode budget (what is decoded to reach and read it).
+function innoSetup() {
+  const L = ctx.INNO_LAYOUTS;
+  const id = 'Inno Setup Setup Data (6.7.0)';
+  const parts = [bytesOf(300000, 31), bytesOf(200000, 32), bytesOf(100000, 33)];
+  const stored = bytesOf(50000, 34);
+  const locs = [];
+  let at = 0;
+  parts.forEach((p) => { locs.push({ chunk: 0, sub: at, size: p.length, flags: ['ChunkCompressed'], sha: IB.sha(p) }); at += p.length; });
+  locs.push({ chunk: 1, sub: 0, size: stored.length, flags: [], sha: IB.sha(stored) });
+  return IB.build(L, {
+    id,
+    header: { strings: { AppName: 'account test' }, fields: { CompressMethod: 'cmZip' } },
+    entries: { files: locs.map((_, i) => ({ s: { DestName: '{app}\\f' + i + '.bin' }, f: { LocationEntry: i } })) },
+    chunks: [{ method: 'zlib', data: Buffer.concat(parts) }, { method: 'stored', data: stored }],
+    locations: locs,
+    program: Buffer.concat([Buffer.from('MZ'), bytesOf(120000, 35)]),
+  }).bytes;
+}
+const innoFiles = (f) => (f._innerFiles || []).filter(e => e.source === 'inno' && !e.innoScript && e.inno !== 'dll');
+
+test('Inno Setup: files read with an account out of a chunk, a stranger charging meanwhile: the account holds what they charged, and given back, the budgets hold the stranger\'s', async () => {
+  const prog = innoSetup();
+  const alone = await listed(() => new ctx.PeRenderer().analyzeForSecurity(ab(prog), 'setup.exe'));
+  assert.deepEqual(Array.from(innoFiles(alone.f), e => e.path), ['[Inno Setup program].exe', '{app}/f0.bin', '{app}/f1.bin', '{app}/f2.bin', '{app}/f3.bin']);
+  const s0 = state(alone);
+  for (const e of innoFiles(alone.f).slice(0, 4)) await e.read();
+  const cost = minus(state(alone), s0);
+  assert.ok(cost.bytes > 0 && cost.used > 0, JSON.stringify(cost));
+  const L = await listed(() => new ctx.PeRenderer().analyzeForSecurity(ab(prog), 'setup.exe'));
+  const before = state(L);
+  const acct = InnerFiles.account();
+  const st = stranger(L, 333, 4444);
+  try {
+    for (const e of innoFiles(L.f).slice(0, 4)) await e.read({ account: acct });
+    assert.deepEqual(st.landed(), { archive: true, decode: true });
+  } finally { st.done(); }
+  assert.deepEqual({ ...acct.of(L.archive) }, { bytes: cost.bytes });
+  assert.equal(acct.of(L.decode).used, cost.used);
+  acct.giveBack();
+  assert.deepEqual(minus(state(L), before), { entries: 0, bytes: 333, used: 4444, again: 0, units: 0 });
+  // Given back, the payload lets go of its decoder, its last file and the
+  // chunks' ends it read: read again, the files cost what they cost the
+  // first time.
+  const again = InnerFiles.account();
+  for (const e of innoFiles(L.f).slice(0, 4)) await e.read({ account: again });
+  assert.deepEqual({ ...again.of(L.archive) }, { bytes: cost.bytes });
+  assert.equal(again.of(L.decode).used, cost.used);
+});
+
+test('Inno Setup: a file stopped by the decode budget, given back, reads again', async () => {
+  const prog = innoSetup();
+  const L = await listed(() => new ctx.PeRenderer().analyzeForSecurity(ab(prog), 'setup.exe'));
+  const files = innoFiles(L.f);
+  const before = state(L);
+  // The decode budget holds less than the second file needs: its read
+  // stops, and its chunk is marked stopped.
+  const acct = InnerFiles.account();
+  await files[1].read({ account: acct });
+  const room = L.decode.remaining;
+  L.decode.charge(room - 1000);
+  await assert.rejects(files[2].read({ account: acct }), (e) => e.innerWhy === 'budget');
+  // The run thrown away: all it charged is given back, and the stranger's
+  // charge with it (the test's own).
+  acct.giveBack();
+  L.decode.giveBack({ used: room - 1000 });
+  assert.deepEqual(minus(state(L), before), { entries: 0, bytes: 0, used: 0, again: 0, units: 0 });
+  // Read again, it comes out whole.
+  const again = InnerFiles.account();
+  const b = await files[2].read({ account: again });
+  assert.equal(b.length, 200000);
+});
+
 // ── A file whose turn a stop cut short ─────────────────────────────────
 //
 // Its read is given back (since the mark taken before it) and the file is
@@ -488,6 +569,16 @@ test('a file whose turn a stop cut short, read again: the archive budget as undi
     assert.equal(r.resumed.bytes, r.undisturbed.bytes, 'nsis');
     assert.ok(r.resumed.used >= r.undisturbed.used, 'nsis: ' + JSON.stringify(r));
     assert.deepEqual(r.after, ZERO, 'nsis');
+  }
+  // Inno Setup: files out of one chunk, its decoder kept between reads,
+  // the last file read kept for a file that shares its location.
+  {
+    const prog = innoSetup();
+    const r = await cutThenAgain(() => new ctx.PeRenderer().analyzeForSecurity(ab(prog), 'setup.exe'), innoFiles, [0, 1], 3);
+    assert.ok(r.undisturbed.used > 0 && r.undisturbed.bytes > 0, 'inno: ' + JSON.stringify(r));
+    assert.equal(r.resumed.bytes, r.undisturbed.bytes, 'inno');
+    assert.ok(r.resumed.used >= r.undisturbed.used, 'inno: ' + JSON.stringify(r));
+    assert.deepEqual(r.after, ZERO, 'inno');
   }
 });
 

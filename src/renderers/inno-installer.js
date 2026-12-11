@@ -1146,6 +1146,12 @@ const InnoInstaller = (() => {
       this.findings = ctx.findings || null;
       this.archiveBudget = ctx.archiveBudget || null;
       this.decodeBudget = ctx.decodeBudget || null;
+      // What its reads charge goes through lanes of its own, so what each
+      // read charged is known (`read`, InnerFiles.counted): reads are one
+      // at a time, and only this payload's charge these.
+      this.archiveLane = this.archiveBudget && typeof this.archiveBudget.lane === 'function' ? this.archiveBudget.lane() : null;
+      this.decodeLane = this.decodeBudget && typeof this.decodeBudget.lane === 'function' ? this.decodeBudget.lane() : null;
+      this.forgetFn = () => this.forget();
       this.runs = new Map();     // chunk key → { s, pos, timer, deadline, sig }
       this.dead = new Map();     // chunk key → { pos, why, message, memberWhy }
       this.ended = new Set();    // chunks whose end was read
@@ -1164,7 +1170,7 @@ const InnoInstaller = (() => {
     }
     opts(deadline, out) {
       const max = lim('DECODE_MAX_WINDOW', 128 * 1024 * 1024);
-      return { budget: this.decodeBudget, deadline, maxWindow: out > 0 ? Math.min(max, Math.max(4096, out)) : max, yields: true };
+      return { budget: this.decodeLane || this.decodeBudget, deadline, maxWindow: out > 0 ? Math.min(max, Math.max(4096, out)) : max, yields: true };
     }
     drop(key) {
       const r = this.runs.get(key);
@@ -1197,7 +1203,8 @@ const InnoInstaller = (() => {
       };
     }
     _hand(out, path) {
-      const agg = this.archiveBudget && typeof this.archiveBudget.decoded === 'function' ? this.archiveBudget : null;
+      const agg0 = this.archiveLane || this.archiveBudget;
+      const agg = agg0 && typeof agg0.decoded === 'function' ? agg0 : null;
       if (agg && agg.bytesLeft < out.length) {
         throw this.fail('limit', 'the archive budget for files unpacked from the opened file has ' + fmt(Math.max(0, agg.bytesLeft)) + ' bytes left; this file is ' + fmt(out.length) + ' bytes', path, 'limit');
       }
@@ -1205,7 +1212,26 @@ const InnoInstaller = (() => {
       return out;
     }
 
-    read(item, path) { return serial(() => this._read(item, path)); }
+    // `how`: the read's terms (InnerFiles: the account of what it charges).
+    read(item, path, how) {
+      return serial(() => InnerFiles.counted(how, [[this.archiveBudget, this.archiveLane], [this.decodeBudget, this.decodeLane]],
+        () => this._read(item, path), this.forgetFn));
+    }
+
+    // What its reads left it is let go, between reads: what the reads it
+    // was kept for charged was given back (InnerFiles.account), so a file
+    // read again is charged the decoding its reading does, never handed
+    // out again free. That is each chunk's decoder, the last file read,
+    // which chunks' ends were read (read again, they are charged again),
+    // and a chunk stopped by a budget or a clock (a stop of damage stays).
+    forget() {
+      return serial(() => {
+        this.dropAll();
+        this.last = null;
+        this.ended.clear();
+        for (const [k, d] of Array.from(this.dead)) if (d.why === 'limit') this.dead.delete(k);
+      });
+    }
 
     async _read(item, path) {
       const limit = lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024);
@@ -1728,7 +1754,7 @@ const InnoInstaller = (() => {
     if (t.offExe > 0 && t.sizeExe > 0) {
       model.exe = { offset: t.offExe, size: t.sizeExe, crc: t.crcExe >>> 0, wide: wideBlock };
       const blk = blockSpan(bytes, t.offExe, wideBlock);
-      add('[Inno Setup program].exe', t.sizeExe, (path) => pay.read({ kind: 'program', key: 'program' }, path), (e) => { e.kind = 'pe'; e.inno = 'program'; });
+      add('[Inno Setup program].exe', t.sizeExe, (path, how) => pay.read({ kind: 'program', key: 'program' }, path, how), (e) => { e.kind = 'pe'; e.inno = 'program'; });
       info.program = { offset: t.offExe, size: t.sizeExe, packed: blk ? blk[1] - blk[0] : null };
       if (blk) claim(blk[0], blk[1], 'the Inno Setup program\'s block');
     }
@@ -1738,7 +1764,7 @@ const InnoInstaller = (() => {
     const blobFile = (at, n, path, what, inno, late) => {
       const k = model.blobs.length;
       model.blobs.push({ at, n });
-      add(path, n, (p) => pay.read({ kind: 'blob', index: k, key: 'blob:' + k }, p), (e) => { e.inno = inno; }, late);
+      add(path, n, (p, how) => pay.read({ kind: 'blob', index: k, key: 'blob:' + k }, p, how), (e) => { e.inno = inno; }, late);
       if (info.data.length < FACT_ROWS || inno === 'dll') (inno === 'dll' ? info.dlls : info.data).push({ path, size: n, what });
     };
     for (const dll of setup.dlls) blobFile(dll.at, dll.n, '{tmp}/' + dll.name.replace(/\\/g, '/'), dll.what, 'dll');
@@ -1858,7 +1884,7 @@ const InnoInstaller = (() => {
       const l = u.l;
       if (ch.encrypted) { encrypted++; fileAdds.push([memberPath(u.f.name), l.size, null, 'encrypted']); }
       else if (!ch.ok) fileAdds.push([memberPath(u.f.name), l.size, (path) => Promise.reject(pay.fail('unreadable', 'its chunk at byte ' + fmt(at) + ' does not start with "zlb\\x1a" or runs past the end of the file', path))]);
-      else fileAdds.push([memberPath(u.f.name), l.size, (path) => pay.read({ kind: 'file', loc: u.f.loc, chunk: ck, key: 'loc:' + u.f.loc + ':' + ck }, path)]);
+      else fileAdds.push([memberPath(u.f.name), l.size, (path, how) => pay.read({ kind: 'file', loc: u.f.loc, chunk: ck, key: 'loc:' + u.f.loc + ':' + ck }, path, how)]);
     }
     if (encrypted) {
       info.stops.push(fmt(encrypted) + ' files are in encrypted chunks');
@@ -1875,7 +1901,7 @@ const InnoInstaller = (() => {
     const pieces = (late) => list.forEach((x, k) => {
       if (x.late !== late) return;
       const path = names[k];
-      const e = InnerFiles.entry(path, x.size, () => x.read(path));
+      const e = InnerFiles.entry(path, x.size, (how) => x.read(path, how));
       e.owner = pay;
       if (x.set) x.set(e);
       out.members.push(e);
@@ -1885,7 +1911,7 @@ const InnoInstaller = (() => {
       const path = names[list.length + k];
       let e;
       if (x[3] === 'encrypted') e = InnerFiles.skipped ? InnerFiles.skipped(path, x[1], 'encrypted') : InnerFiles.unreadable(path, x[1]);
-      else e = InnerFiles.entry(path, x[1], () => x[2](path));
+      else e = InnerFiles.entry(path, x[1], (how) => x[2](path, how));
       e.owner = pay;
       e.inno = 'file';
       out.members.push(e);
