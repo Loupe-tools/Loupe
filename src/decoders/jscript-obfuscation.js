@@ -1496,6 +1496,7 @@ const JsEval = (() => {
       this.unfollowed = 0;        // effects not followed (`unfollowedCall`)
       this.reach = 0;             // of them, calls that may have reached the script's objects (`sure`)
       this.handing = new Set();   // functions running as a call not followed may run them (`handed`)
+      this.quiet = 0;             // passes of them after the first: their values are not kept for the rewrite (`ev`)
       this.unseen = 0;            // programs started, COM calls not modelled: the files may have changed (`sure`)
       this.excArm = 0;            // an exception's way out, followed (`excPath`)
       this.excSeen = null;
@@ -3439,7 +3440,7 @@ const JsEval = (() => {
       }
       if (!isT(fn, 'fn')) return unk(node);
       if (this.callDepth >= MAX_CALL_DEPTH) fail();
-      fn.calls++;
+      if (!this.quiet) fn.calls++;
       const scope = this.scope(fn.scope, true);
       const savedFrame = this.frame;
       const d0 = this.depth;
@@ -3540,6 +3541,9 @@ const JsEval = (() => {
         }
         this.depth = d0;
       }
+      // (Not in the passes after the first of functions a call not
+      // followed may have run, `quiet`.)
+      if (this.quiet) return v;
       // The first value is remembered for the rewrite (and counted); a
       // string too long to be written back as a literal is not kept.
       if (node.vn === undefined) {
@@ -4699,15 +4703,22 @@ const JsEval = (() => {
       }
       if (!arms.length) return false;
       let changed = false;
-      for (let i = 0; ; i++) {
-        this.branchUnknown(arms, true, this.global, false, lost ? LOST_ARMS : undefined);
-        if (!this.lastChanged) return changed;
-        changed = true;
-        if (i >= LOOP_PASSES) {
-          for (const a of arms) { let g = a.f; while (g && g.t === 'native' && g.of) g = g.of; this.havoc((g && g.scope) || this.global, true); }
-          return true;
+      // (`lost`: what they compute is written back from their first pass
+      // only, as one call with arguments not known; the passes after it,
+      // on what that pass left, are not read for the rewrite, `quiet`.)
+      let quiet = false;
+      try {
+        for (let i = 0; ; i++) {
+          if (lost && i === 1) { this.quiet++; quiet = true; }
+          this.branchUnknown(arms, true, this.global, false, lost ? LOST_ARMS : undefined);
+          if (!this.lastChanged) return changed;
+          changed = true;
+          if (i >= LOOP_PASSES) {
+            for (const a of arms) { let g = a.f; while (g && g.t === 'native' && g.of) g = g.of; this.havoc((g && g.scope) || this.global, true); }
+            return true;
+          }
         }
-      }
+      } finally { if (quiet) this.quiet--; }
     }
 
     // Object.defineProperty(o, k, d) on an object of the script's: the
