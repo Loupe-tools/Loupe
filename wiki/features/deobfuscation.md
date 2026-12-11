@@ -70,11 +70,14 @@ For JScript run by Windows Script Host, Loupe also follows what the script does 
 - A part of an argument Loupe cannot know is written `…`, or by what it stands for: `%TEMP%`, `[one of: …]` for an address picked from a list.
 - **Download and run** is said only where Loupe followed the answer from the request to what runs it. A script that fetches and only shows or compares the answer gets no such finding.
 - **It reports what the evaluation followed.** Checks on the way are not judged, and every call is taken to succeed; the finding says so once.
-- **What only depends on the answer is not the answer:** its length, a test on it, a number computed from it, or a choice among fixed commands.
+- **What only depends on the answer is not the answer:** its length, a test on it, a number computed from it (written as text too), or a choice among fixed commands. Text made from codes (`String.fromCharCode`) is the answer, decoded.
 - **What another program does is its own.** The finding shows the command line the script hands over, such as `cmd /c start …` or `mshta …`; it never reads cmd.exe's or a launcher's rules.
 - **A file is the path text the script wrote.** A save and a start are linked when they name the same text, compared without case and with `/` as `\`. Two different texts are two files.
 - **Files follow the script's own calls:** a file deleted, moved, renamed or written again through the file-system or stream objects is no longer the answer, and one written in a branch may be there.
 - **What other programs do to a file is not judged**, nor what a call Loupe does not follow does (WMI, an archive unpacked).
+- **A call Loupe does not follow may have reached what the script handed it.** After one, a request not seen sent, a stream not seen open or a value of `null` no longer stops the evaluation.
+- **A function handed to such a call may have run, any number of times:** a variable it writes is no longer said to hold the answer.
+- **Past the cap of files kept**, a saved file still keeps which answers it holds, and is said as "a file that is not listed".
 - A call in a function nothing calls is listed but never counted as run. Windows Script Host never calls `onload`, nor an asynchronous request's handler unless the script waits.
 - Loupe never sends the request. Whoever does is seen by the server, which may answer with a decoy.
 - The objects followed: `MSXML2.XMLHTTP`, `WinHttp.WinHttpRequest`, `ADODB.Stream`, `WScript.Shell`, `Scripting.FileSystemObject`, `Shell.Application`, WMI's `Win32_Process` and `GetObject("script:…")`, under any version of their names.

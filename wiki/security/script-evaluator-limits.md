@@ -99,10 +99,10 @@ What a JScript evaluation records of the calls that reach outside the script, pe
 | `NEEDS_MAX` | 64 of each kind | Values needed from outside of one kind; the rest stand together as "an answer that is not listed" |
 | `REFS_MAX` | 1,024 of each kind | Random names and file paths followed by identity |
 | `FILES_MAX` | 256, and 256 more | Files the script writes of its own text, and files that hold a value from outside |
-| `LOST_MAX` | 4,096 | Paths kept past `FILES_MAX`, so a start of one is still said |
+| `LOST_MAX` | 4,096 | Paths kept past `FILES_MAX`, each with its answers (4 at most, `LOST_IDS`) |
 | `FILE_TEXT` | 4 MiB | What the files a script writes hold, in all, charged to its memory |
 | `ARG_CHARS` | 2,048 | Characters of one argument shown, cut with `…` |
-| `TEXT_ROOM` | 128 Ki characters of each kind | All texts of one kind of call or need; past it each new one is cut to 64 |
+| `TEXT_ROOM` | 128 Ki characters of each kind | Texts of one kind of call or need; past it each is cut to 64 |
 | `ORIGINS_MAX` | 8 | Sources one unknown value is followed back to, the answers to requests first |
 | `STATEMENTS_MAX` | 4 | **Download and run** findings from one run; the rest are counted |
 | `LINE_CHARS` | 160 | Characters of a command line shown in a finding, control characters escaped |
