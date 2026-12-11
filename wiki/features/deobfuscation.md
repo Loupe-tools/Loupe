@@ -64,7 +64,7 @@ For JScript run by Windows Script Host, Loupe also follows what the script does 
 - **What only depends on the answer is not the answer:** its length, a test on it, a number computed from it, or a choice among fixed commands.
 - **What another program does is its own.** The finding says what the script hands over, such as `cmd /c start …` or `mshta …`, and shows that command line; it never reads cmd.exe's or a launcher's rules.
 - **A file is "run" only when its extension is one Windows runs** or hands to a script host or an installer; a `.txt` or `.pdf` started that way is opened.
-- **Files follow the script's own calls:** a file deleted, moved, renamed or written again through the file-system or stream objects is no longer the answer, and one written in a branch may be there. Once the script starts any other program, a file written before may have changed.
+- **Files follow the script's own calls:** a file deleted, moved, renamed or written again through the file-system or stream objects is no longer the answer, and one written in a branch may be there. Once the script starts any other program, or makes a call Loupe does not follow that could reach a file (WMI, an archive unpacked), a file written before may have changed.
 - A call in a function nothing calls is listed but never counted as run. Windows Script Host never calls `onload`, nor an asynchronous request's handler unless the script waits.
 - Loupe never sends the request. Whoever does is seen by the server, which may answer with a decoy.
 - The objects followed: `MSXML2.XMLHTTP`, `WinHttp.WinHttpRequest`, `ADODB.Stream`, `WScript.Shell`, `Scripting.FileSystemObject`, `Shell.Application`, WMI's `Win32_Process` and `GetObject("script:…")`, under any version of their names.
