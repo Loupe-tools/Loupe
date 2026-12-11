@@ -598,6 +598,9 @@ test('a number computed from the answer only depends on it, whatever the operato
     "var d = parseInt(x.responseText, 10); d = d > 0 ? d : -d; eval('WScript.Sleep(' + d + ')');",
     "var d = x.status == 200 && parseInt(x.responseText, 10); eval('WScript.Sleep(' + d + ')');",
     "var d = WScript.Arguments.length ? x.responseText.length : 0; eval('WScript.Sleep(' + d + ')');",
+    // (Its text: the digits only depend on it.)
+    "eval('WScript.Sleep(' + (parseInt(x.responseText, 10) + 1).toFixed(0) + ')');",
+    "new ActiveXObject('WScript.Shell').Run('ping -n ' + parseInt(x.responseText, 10).toString(16) + ' 127.0.0.1');",
   ]) assert.deepEqual(run(XHR + t).said, [], t);
   // (One of whose values is the text: its content.)
   assert.equal(run(XHR + "var d = parseInt(x.responseText, 10) || x.responseText; eval('WScript.Sleep(' + d + ')');").said.length, 1);

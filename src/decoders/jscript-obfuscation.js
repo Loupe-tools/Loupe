@@ -220,6 +220,8 @@ const JsEval = (() => {
   // An arm of an expression that gave no value (it threw).
   const NO_VAL = Object.freeze({ noVal: true });
   const LOOSE = Object.freeze({ loose: true });
+  // A number's methods that give its text.
+  const NUM_TEXT = new Set(['toFixed', 'toPrecision', 'toExponential', 'toString', 'toLocaleString']);
   // Longer than any string an engine holds.
   const STR_LEN = 2 ** 32;
   // A value whose text, put into a string, is a number's or a few fixed
@@ -4393,6 +4395,9 @@ const JsEval = (() => {
         if (!unkKey(k)) this.convMaybe(k);
         for (const x of args) this.convMaybe(x);
         this.unfollowedCall(args);
+        // (A number's text, `toFixed` and the others: its digits only
+        // depend on where the number came from, `failOp`.)
+        if (isUnk(o) && (o.num || o.iv) && !unkKey(k) && NUM_TEXT.has(toStr(k))) return this.depends(node, this.oOfAll(args, o));
         // (Computed from what it was called on and with: `tag`. A string's
         // method on a value not known that is a string, the answer to a
         // request, is one the evaluator knows: `withOrigins`.)
