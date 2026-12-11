@@ -358,6 +358,15 @@ test('XMLHTTP calls its onreadystatechange handler when a synchronous request is
     + "x.open('GET', 'http://h.example.invalid/u', false); x.send();";
   // (True on the path where the request is answered with 200.)
   assert.deepEqual(run(src).said, ['the answer to GET http://h.example.invalid/u is saved to C:\\t\\u.exe; the script then starts C:\\t\\u.exe (WScript.Shell.Run)']);
+  // (Saved in the handler, started after the wait or the send: the file it
+  // saved is kept; what it writes to the script's variables is not.)
+  const save = "var s = new ActiveXObject('ADODB.Stream'); s.Open(); s.Type = 1; s.Write(x.responseBody); s.SaveToFile('C:\\\\t\\\\u.exe', 2);";
+  for (const t of ["var x = new ActiveXObject('MSXML2.XMLHTTP'); var done = 0; x.onreadystatechange = function () { if (x.readyState == 4) { " + save + " done = 1; } }; x.open('GET', 'http://h.example.invalid/u', true); x.send(); WScript.Sleep(1000);\n",
+    "var x = new ActiveXObject('MSXML2.XMLHTTP'); var done = 0; x.onreadystatechange = function () { if (x.readyState == 4) { " + save + " done = 1; } }; x.open('GET', 'http://h.example.invalid/u', false); x.send();\n"]) {
+    const r = run(t + "new ActiveXObject('WScript.Shell').Run('C:\\\\t\\\\u.exe'); WScript.Echo('D:' + done);");
+    assert.deepEqual(r.said, ['the answer to GET http://h.example.invalid/u is saved to C:\\t\\u.exe; the script then starts C:\\t\\u.exe (WScript.Shell.Run)'], t);
+    assert.match(r.r.text, /WScript\.Echo\('D:0'\)/);
+  }
 });
 
 test('a request opened in a branch not known and sent after it is the request it may be', () => {

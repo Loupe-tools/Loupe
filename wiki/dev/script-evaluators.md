@@ -46,7 +46,7 @@ The five files are in `src/decoders/`.
 1. **A script is never run.** An evaluator parses the text and computes its values itself, never through the host's `eval` or `Function`.
 2. **Nothing reaches the host.** Host objects, files, the network, the registry and processes are unknown values. A standard variable comes from a table in the code (`DEFAULT_ENV` in `cmd-eval.js`, `ENV_DEFAULTS` and `AUTO_VARS` in `ps-obfuscation.js`), never from the computer Loupe runs on.
 3. **Unknown stays unknown.** A value the evaluator cannot know (a host object's answer, `Environ`, a file read) is an `unk` value, written back as the script's own text. Never a guess.
-4. **Control-flow throws are plain objects** (`FAIL`, `ParseError`, `Thrown`). An `Error` would capture a stack trace for every unknown value. A certain throw is a `Thrown`.
+4. **Control-flow throws are plain objects** (`FAIL`, `ParseError`, `Thrown`). An `Error` would capture a stack trace for every unknown value.
 5. **A host object answers as its documentation says, or not at all.** A member the model lacks is unknown: a host's, counted (`miss`), a built-in's (`unhad`). Only a name no engine has (`PROTO_NAMES`) is `undefined`.
 
 ### Everything is charged to the budget
@@ -119,7 +119,8 @@ A JScript run records them in a `World` (`makeWorld`).
 2. **A statement is content followed to what runs it, in one form** (`ScriptEval.statements`), rated by its form (`rating`).
 3. **A command line's program is its first word** (`progWord`); the rest is that program's.
 4. **A file is its path text** (`World.key`), compared by case and `/` only; known text never reads as unknown (`keyText`).
-5. **Host state (files too) lives in properties** a script cannot write (`comKey`, `Vm.filesFs`), so arms put it back; it is certain until a call not followed may reach it (`Vm.sure`), and a function handed to one may have run (`handed`).
+5. **Host state (files too) lives in properties** a script cannot write (`comKey`, `Vm.filesFs`), so arms put it back.
+6. **The model observes, never steers:** no certain throw; unseen state unknown; a handler is an arm thrown away, its files kept (`hostCalls`).
 
 ### The rewrite
 

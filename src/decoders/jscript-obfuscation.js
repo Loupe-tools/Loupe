@@ -3628,9 +3628,10 @@ const JsEval = (() => {
         }
         // (A string known in part: a string. A value not known is not
         // known to be one, whatever the model holds of it, `str`: what it
-        // holds of a value it does not know never decides a condition.)
+        // holds of a value it does not know never decides a condition; nor
+        // does a part made of such values only.)
         if (isUnk(v)) return v.iv ? 'number' : unk(node);
-        if (isT(v, 'part')) return 'string';
+        if (isT(v, 'part')) return v.p.some(x => typeof x === 'string') ? 'string' : unk(node);
         if (v === null) return 'object';
         if (typeof v !== 'object') return typeof v;
         return (isT(v, 'fn') || isT(v, 'native')) ? 'function' : 'object';
@@ -4170,7 +4171,9 @@ const JsEval = (() => {
             return r;
           }
         }
-        if (op === '+' && (typeof a === 'string' || typeof b === 'string' || isT(a, 'part') || isT(b, 'part'))) return this.partial(a, b);
+        // (A value not known that is a string, `str`, joins as one: its
+        // pieces stay not known, and decide nothing, `evUnary`.)
+        if (op === '+' && (typeof a === 'string' || typeof b === 'string' || isT(a, 'part') || isT(b, 'part') || (isUnk(a) && a.str) || (isUnk(b) && b.str))) return this.partial(a, b);
         // (Its value not known: computed from where they came from, or,
         // a comparison, only depending on them. The expression that
         // fails takes them, `ev`.)
@@ -5654,13 +5657,17 @@ const JsEval = (() => {
     // followed and listed, as reached; what it writes is not kept, nor
     // what it throws: the evaluation goes on as it does where the handler
     // is not called (a flag it sets, a string it empties, would steer what
-    // follows).
+    // follows). The files it saved, it saved: they are the model's, not
+    // the script's values (a start of one after the wait names it).
     hostCalls(h, node, args) {
       const f = this.frame, mr = f.maybeRet, ex = f.exits, t0 = this.thrown;
+      const fo = this.filesObj;
       try {
         const v = this.runArm({ k: 'xcall', f: h, o: undefined, args, node }, this.global, () => {});
+        const files = v.objs.get(fo);
         this.b.release(v.n * SLOT_BYTES);
         for (const x of v.objs.values()) this.b.release(x.held);
+        if (files && files.p) for (const [k, x] of files.p) if (fo.p.get(k) !== x) this.hs(fo, k, x);
       } finally { f.maybeRet = mr; f.exits = ex; this.thrown = t0; }
     }
 
