@@ -61,11 +61,16 @@ test('a member two levels down with the bytes of its parent member stops there',
   });
   const scan = scanOf([ROOT]);
   a.findings = scan.findings;
-  const item = await a._innerScanOne(scan, InnerFiles.entry('mid', MID.length, () => MID.slice()), 1, [ROOT]);
+  a._innerScanAlive = () => true;
+  a._innerPublish = () => {};
+  const state = scan.findings.inner;
+  await a._innerScanTree(scan, { state, entries: [InnerFiles.entry('mid', MID.length, () => MID.slice())], depth: 1, chain: [ROOT] });
+  const item = state.items[0];
   assert.equal(item.status, 'done');
   assert.equal(analysed, 1, 'the copy inside it was not analysed');
   // The copy is recorded on the member's own findings, skipped.
   assert.equal(item.inner.skipped, 1);
+  assert.equal(item.waiting, undefined);
 });
 
 test('the chain: the nav stack\'s files, then the shown one', () => {

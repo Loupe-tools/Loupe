@@ -177,6 +177,12 @@ const ReportFacts = (() => {
           ['Badges', join(arr(v.badges).map(b => b && b.label).filter(Boolean))],
           ['Capabilities', caps.total ? caps.total + (breakdown ? ' (' + breakdown + ')' : '') : null],
         ]);
+        // The score is read within the range of the file's verdict, which
+        // the files inside it can still raise (LoupeReport.captureFinish).
+        const g = out.groups[out.groups.length - 1];
+        if (g && g.key === 'binary.triage' && typeof v.risk === 'number' && typeof v.gaugeRaw === 'number') {
+          g.gauge = { field: 'Risk score', raw: v.gaugeRaw };
+        }
       }
     }
     if (typeof BinaryAnomalies !== 'undefined') {

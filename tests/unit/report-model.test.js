@@ -360,6 +360,15 @@ test('a scan still running: members it has not reached are pending', () => {
   });
   assert.equal(deep.scan.state, 'skipped');
   assert.equal(deep.children[0].why, 'depth');
+  // A container analysed whose own files wait for their level: its node
+  // says its scan is still to come.
+  const w = fixture();
+  w.inner.state = 'running';
+  w.inner.items = [{ path: 'nested.zip', name: 'nested.zip', size: 10, status: 'done', tier: 'low', drivers: [], waiting: 4 }];
+  const wr = LoupeReport.build(input(w));
+  const node = find(wr, '/nested.zip');
+  assert.equal(node.analysis.status, 'analysed');
+  assert.deepEqual({ ...node.scan }, { state: 'pending', why: null, total: 4, analysed: 0, skipped: 0, limit: null });
 });
 
 test('caps: rows, strings and bodies are cut and counted', () => {
@@ -534,4 +543,16 @@ test('limits come from PARSER_LIMITS', () => {
   assert.equal(L.bytes, PARSER_LIMITS.REPORT_MAX_BYTES);
   const r = LoupeReport.build(input({ risk: 'low' }));
   assert.deepEqual(host(r.limits), { nodes: L.nodes, rows: L.rows, string: L.string, body: L.body, bytes: L.bytes });
+});
+
+test('a node with more children than it lists keeps the files analysed first, in their order', () => {
+  const skipped = (p) => ({ path: p, name: p, size: 1, status: 'skipped', why: 'limit' });
+  const read = member('run.vbs', { risk: 'high', externalRefs: [pattern('Runs a downloader', 'high')] });
+  const f = Object.assign({ risk: 'low' }, innerOf([skipped('a.txt'), skipped('b.txt'), read, skipped('c.txt')]));
+  const r = LoupeReport.build(input(f), { limits: { rows: 2 } });
+  assert.deepEqual(Array.from(r.root.children, c => c.id), ['/a.txt', '/run.vbs']);
+  assert.equal(r.root.truncated.children, 2);
+  // Within the cap, every child, in order, as always.
+  const all = LoupeReport.build(input(f), { limits: { rows: 4 } });
+  assert.deepEqual(Array.from(all.root.children, c => c.id), ['/a.txt', '/b.txt', '/run.vbs', '/c.txt']);
 });
