@@ -257,7 +257,7 @@ class PlainTextRenderer {
   // Script kinds (`RendererRegistry._sniffScriptKind`, a container's
   // `scriptKind`; the `formatTag` values of YARA's `is_script`) to
   // highlight.js language names. A kind with no grammar in the bundle
-  // (`au3`, `scpt`) and `filterlist` are absent: those texts are plain.
+  // (`au3`, `scpt`, `iss`) and `filterlist` are absent: those texts are plain.
   static SCRIPT_KIND_LANG = {
     'ps1': 'powershell', 'bash': 'bash', 'bat': 'dos', 'vbs': 'vbscript',
     'js': 'javascript', 'py': 'python', 'perl': 'perl', 'php': 'php',

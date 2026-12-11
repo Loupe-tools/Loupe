@@ -25,10 +25,12 @@
 //      (PE), a Python program packed into it (python-packed.js), a
 //      compiled AutoIt script (autoit-script.js, PE), then, once the
 //      wrapper is identified, a 7-Zip self-extractor's archive and
-//      configuration block (renderers/sevenz-sfx.js) and an NSIS
+//      configuration block (renderers/sevenz-sfx.js), an NSIS
 //      installer's files, uninstaller and script (renderers/
-//      nsis-installer.js). Each member they list gets `source` ('dotnet',
-//      'python', 'autoit', 'sevenz', 'nsis'); the archive's or
+//      nsis-installer.js) and an Inno Setup installer's files, Setup
+//      program and listing (renderers/inno-installer.js). Each member they
+//      list gets `source` ('dotnet', 'python', 'autoit', 'sevenz', 'nsis',
+//      'inno'); the archive's or
 //      installer's files come after every other member, in the order
 //      their data lies, and are capped by their reader's own caps, not
 //      EXE_MAX_MEMBERS.
@@ -129,8 +131,8 @@
 //
 // No DOM. Depends on constants.js, inner-files.js, binary-overlay.js; uses
 // renderer-registry.js, file-format.js, dotnet-assembly.js,
-// python-packed.js, autoit-script.js, sevenz-sfx.js, nsis-installer.js and
-// seven7-renderer.js when they are loaded.
+// python-packed.js, autoit-script.js, sevenz-sfx.js, nsis-installer.js,
+// inno-installer.js and seven7-renderer.js when they are loaded.
 // ════════════════════════════════════════════════════════════════════════════
 
 const ExeContents = (() => {
@@ -141,6 +143,7 @@ const ExeContents = (() => {
   const SOURCE_LABEL = Object.freeze({
     resource: 'resources', overlay: 'bytes outside the image', slice: 'other architectures', dotnet: '.NET program',
     python: 'Python program', autoit: 'compiled AutoIt script', sevenz: '7z self-extractor', nsis: 'NSIS installer',
+    inno: 'Inno Setup installer',
   });
   // Where an archive reader's files go in the order the contents scan
   // reaches what a program carries: after everything else (they can be
@@ -1002,7 +1005,7 @@ const ExeContents = (() => {
     return (r && Array.isArray(r.leaves)) ? r.leaves : [];
   }
 
-  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers', sevenz: 'the 7z self-extractor reader', nsis: 'the NSIS installer reader' });
+  const READER_LABEL = Object.freeze({ python: 'the Python program reader', autoit: 'the AutoIt reader', dotnet: 'the .NET reader', zip: 'ZIP readers', sevenz: 'the 7z self-extractor reader', nsis: 'the NSIS installer reader', inno: 'the Inno Setup installer reader' });
 
   // ── Listing ─────────────────────────────────────────────────────────────
   // What no reader claimed, as members and facts. Pure: reads `bytes` and
@@ -1578,11 +1581,45 @@ const ExeContents = (() => {
       }
     }
 
+    // 1d. An Inno Setup installer (src/renderers/inno-installer.js): the
+    // files its setup data names, the Setup program its loader runs, the
+    // DLLs Setup loads from its setup data, and the listing of its setup
+    // data and Pascal script (facts, and a text file inside it).
+    let inno = null;
+    const innoHit = structural.find(x => x && x.kind === 'inno');
+    if (innoHit && innoHit.loader && typeof InnoInstaller !== 'undefined') {
+      const rows0 = Array.isArray(findings.incomplete) ? findings.incomplete.length : 0;
+      try {
+        const app = (typeof window !== 'undefined' && window.app) || null;
+        inno = InnoInstaller.read(bytes, innoHit, {
+          findings,
+          archiveBudget: h.budget !== undefined ? h.budget : (app && app._archiveBudget) || null,
+          decodeBudget: (app && app._decodeBudget) || null,
+        });
+        const add = [];
+        if (inno.script) add.push(inno.script);
+        for (const e of inno.members) { e.rank = ARCHIVE_MEMBER_RANK; add.push(e); }
+        for (const e of add) e.source = 'inno';
+        if (add.length) findings._innerFiles = (Array.isArray(findings._innerFiles) ? findings._innerFiles : []).concat(add);
+        for (const x of inno.incomplete) analysisIncomplete(findings, x.what, x.why, x.severity);
+        const rows = Array.isArray(findings.incomplete) ? findings.incomplete.slice(rows0).map(x => x.what) : [];
+        innoHit.inno = InnoInstaller.unpacked(inno.info, rows);
+        innoHit.facts = 'inno';
+        if (!innoHit.inno) innoHit.readerFailed = (inno.incomplete[0] && inno.incomplete[0].why) || 'its setup data did not read';
+      } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
+        innoHit.readerFailed = (e && e.message) || 'unreadable';
+        inno = null;
+        analysisIncomplete(findings, 'the Inno Setup installer was not read', e.message, 'medium');
+      }
+    }
+
     // 2. What no reader read.
     const contents = { counts: {}, listed: [], notListed: [], limits: [], total: 0 };
     findings.exeInfo = { wrappers: [], contents };
     if (sfx) findings.exeInfo.sfx7z = sfx.info;
     if (nsis && nsis.info) findings.exeInfo.nsis = nsis.info;
+    if (inno && inno.info) findings.exeInfo.inno = inno.info;
     let mine = [];
     let archives = [];
     let claims = [];
@@ -1601,6 +1638,7 @@ const ExeContents = (() => {
       const readers = [];
       if (sfx && sfx.claims.length) readers.push({ by: 'sevenz', claims: sfx.claims, at: sfxHit.payload.offset, block: sfx.config ? sfx.config.at : -1, info: sfx.info, hit: sfxHit, key: 'sfx', what: 'no file it lists starts with the archive or its block' });
       if (nsis && nsis.claims.length) readers.push({ by: 'nsis', claims: nsis.claims, at: nsisHit.payload.offset, block: -1, info: nsis.info, hit: nsisHit, key: 'nsis', what: 'no file it lists starts with the firstheader' });
+      if (inno && inno.claims.length && innoHit.payload) readers.push({ by: 'inno', claims: inno.claims, at: innoHit.payload.offset, block: -1, info: inno.info, hit: innoHit, key: 'inno', what: 'nothing it reads starts where its payload does' });
       let taken = base;
       for (const x of readers) {
         const withX = joinClaims(taken.concat(x.claims.map(c => ({ start: c.start, end: c.end, by: x.by, label: c.label, path: null }))));
@@ -1645,7 +1683,7 @@ const ExeContents = (() => {
     // that payload holds (an archive is the one carried, and its own rows
     // are rated so: SevenZRenderer.assess): an archive among them is rated
     // as any archive is.
-    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e && e.source !== 'sevenz' && e.source !== 'nsis') e.carried = true;
+    if (Array.isArray(findings._innerFiles)) for (const e of findings._innerFiles) if (e && e.source !== 'sevenz' && e.source !== 'nsis' && e.source !== 'inno') e.carried = true;
 
     // 3. The caps. The archive budget: an entry for each member, and the
     // bytes the contents scan may read of it (none for one it skips).
@@ -1728,7 +1766,7 @@ const ExeContents = (() => {
   const READ_BY = Object.freeze({ sevenz: '7z', rar: 'RAR', zip: 'ZIP', cab: 'cabinet' });
   // Fact groups the readers write, by key: a wrapper they read points at
   // them.
-  const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info', sfx7z: '7-Zip self-extractor', nsis: 'NSIS installer' });
+  const FACT_TITLES = Object.freeze({ python: 'Python program', autoit: 'Compiled AutoIt script', 'pe.ahk': 'Compiled AutoHotkey script', 'dotnet.host': '.NET apphost', dotnet: '.NET assembly', go: 'Go build info', sfx7z: '7-Zip self-extractor', nsis: 'NSIS installer', inno: 'Inno Setup installer' });
 
   // Whether each wrapper's payload was unpacked, and the rows for those
   // that were not. Returns the hits as `exeInfo.wrappers` keeps them. A
@@ -1785,6 +1823,20 @@ const ExeContents = (() => {
           x.info = [['Runs', line]].concat(x.info).slice(0, 8);
         }
       }
+      // Read by the Inno Setup installer reader: what it unpacked, how its
+      // files are compressed, and what its [Run] entries name.
+      if (x.payload && !x.unpacked && w.inno) {
+        x.unpacked = w.inno.unpacked;
+        x.why = w.inno.why;
+        const n = findings && findings.exeInfo && findings.exeInfo.inno;
+        if (n && n.compression) x.payload.method = 'setup data and files in chunks (' + n.compression + ')';
+        const run = n && n.entries && n.entries.run;
+        if (run && run.rows.length) {
+          const short = (t) => (t.length > 200 ? t.slice(0, 200) + '…' : t);
+          const line = run.rows.slice(0, 4).map(r => (r._notKept ? '(not kept: see the listing)' : short(r.Name || '') + (r.Parameters ? ' ' + short(r.Parameters) : ''))).join('; ') + (run.n > 4 ? '; and ' + (run.n - 4) + ' more (see the facts)' : '');
+          x.info = [['[Run] entries', line]].concat(x.info).slice(0, 8);
+        }
+      }
       // An Electron app in a 7z archive the NSIS installer reader read in
       // place: its files are files inside the program; app.asar among them
       // is one file, whose own files Loupe does not list.
@@ -1825,7 +1877,7 @@ const ExeContents = (() => {
           const big = x.payload.size > maxBytes;
           x.why = (w.family === 'packer' ? 'Loupe does not unpack ' + w.label.replace(/-(packed|protected) program$/, '')
             : w.sfxFailed ? 'the 7z self-extractor reader did not read its archive (' + w.sfxFailed + ')'
-              : w.readerFailed ? 'the NSIS installer reader did not read its payload (' + w.readerFailed + ')'
+              : w.readerFailed ? (w.kind === 'inno' ? 'the Inno Setup installer reader did not read its payload (' : 'the NSIS installer reader did not read its payload (') + w.readerFailed + ')'
               : 'Loupe has no ' + w.label + ' reader yet')
             + (big && w.listedAs ? '; the archive is over the ' + fmt(maxBytes) + ' bytes the contents scan analyses of one file' : '');
         }

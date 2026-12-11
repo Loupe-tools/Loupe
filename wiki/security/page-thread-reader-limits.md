@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · **Readers on the page's thread** · [Script evaluator limits](script-evaluator-limits.md)
+Parser Limits, in 7 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Installer limits](installer-limits.md) · [Limits on what is read from programs](program-reader-limits.md) · **Readers on the page's thread** · [Script evaluator limits](script-evaluator-limits.md)
 
 The `.ppt`, binary property list, e-mail and `.reg` readers run on the page's thread, where no timer can stop them. A hostile file of a few kilobytes could freeze or crash the tab; their counts and clocks are their only bound.
 

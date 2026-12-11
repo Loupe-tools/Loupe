@@ -2,14 +2,14 @@
 
 [Loupe wiki](../README.md) › [SECURITY.md](../../SECURITY.md)
 
-Parser Limits, in 6 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · **Limits on what is read from programs** · [Readers on the page's thread](page-thread-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
+Parser Limits, in 7 pages: [Parser limits](parser-limits.md) · [Contents scan, report and tools](scan-and-tool-limits.md) · [Archive and codec limits](archive-and-codec-limits.md) · [Installer limits](installer-limits.md) · **Limits on what is read from programs** · [Readers on the page's thread](page-thread-reader-limits.md) · [Script evaluator limits](script-evaluator-limits.md)
 
 A hostile program claims billions of items, unpacks to gigabytes, or puts decoys in front of its real code. These limits bound Loupe's readers of Java archives, of .NET, Python, AutoIt and Go programs, of the files a program carries, and of which wrapper it is.
 
 - What each reader shows: [Java archives and class files](../features/java.md), [.NET, Python, AutoIt and Go programs](../features/dotnet-python-autoit-go.md).
 - Constants are in `PARSER_LIMITS` (`src/constants.js`) unless a file is named.
 - The limits of the contents scan (`INNER_*`) are on [their page](scan-and-tool-limits.md#contents-scan), and the archive budget is on [Parser limits](parser-limits.md).
-- The payloads of NSIS installers and 7-Zip self-extractors are on [Archive and codec limits](archive-and-codec-limits.md#nsis-installers).
+- Installer payloads are on [Installer limits](installer-limits.md); self-extractors on [Archive and codec limits](archive-and-codec-limits.md#7-zip-self-extractors).
 
 ## What the readers keep to
 

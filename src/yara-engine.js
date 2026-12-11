@@ -133,10 +133,14 @@ class YaraEngine {
     // (`is_plaintext` below), so the tag never switches a rule off. A rule
     // that misreads AutoIt syntax opts out with `!is_autoit`.
     is_autoit:          ['au3'],
+    // An Inno Setup installer's setup data and Pascal script as Loupe
+    // lists them (`[Inno Setup script].iss`, tagged by the installer's
+    // reader). Plain text to the rules, as `au3` is.
+    is_inno:            ['iss'],
     is_wsf:             ['wsf'],
     is_clickonce:       ['clickonce'],
     is_script:          ['ps1', 'bash', 'bat', 'vbs', 'js', 'py', 'perl',
-                         'php', 'ruby', 'lua', 'scpt', 'wsf', 'hta', 'inf', 'au3'],
+                         'php', 'ruby', 'lua', 'scpt', 'wsf', 'hta', 'inf', 'au3', 'iss'],
 
     // ── Email / certs / DBs ─────────────────────────────────────────────
     is_eml:             ['eml'],
@@ -159,7 +163,7 @@ class YaraEngine {
     // ── Plaintext / catch-alls ──────────────────────────────────────────
     // `au3`: text of a known language that has no rules of its own beyond
     // a few; it stays plain text to every rule (see `is_autoit`).
-    is_plaintext:       ['plaintext', 'au3'],
+    is_plaintext:       ['plaintext', 'au3', 'iss'],
 
     // ── Text-like superset (Loupe convenience) ──────────────────────────
     // Catch-all for "human-readable command-line shape" rules: anything
@@ -172,7 +176,7 @@ class YaraEngine {
     // designed for shell context but would false-positive on the literal
     // bytes of system utilities like /usr/bin/bash.
     is_text_like:       ['plaintext', 'html', 'hta', 'eml', 'msg',
-                         'ps1', 'bash', 'bat', 'vbs', 'js', 'py', 'perl', 'au3',
+                         'ps1', 'bash', 'bat', 'vbs', 'js', 'py', 'perl', 'au3', 'iss',
                          'scpt', 'wsf', 'inf', 'lnk', 'url', 'reg',
                          'rtf', 'pdf', 'svg', 'plist', 'clickonce',
                          'doc', 'xls', 'ppt', 'docx', 'xlsx', 'pptx',
