@@ -1583,7 +1583,10 @@ class App {
   //   * Nothing shown (✕, cleared): new ones that are no file's.
   //
   // So, whenever no load is pending, the App holds the budgets of what is
-  // shown, and no file's reads are charged to another file's budgets. The
+  // shown, and no file's reads are charged to another file's budgets (a
+  // load that is still pending when another file is shown is the
+  // exception: its readers take the budgets off the App as they list, so
+  // what they read from then on is charged to the file shown). The
   // contents scan's loans of its own budgets (app-inner-scan.js) stand in
   // front of them for one analysis: what the App holds is what is beneath
   // them (`_innerHoldBeneath`, `_loadBudgets`).

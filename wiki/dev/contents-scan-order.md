@@ -56,6 +56,7 @@ What waits is bytes, never a listing. In a nested container's turn its members a
 - No loan is on the App while a load is pending: from the call of `_loadFile` until it settles, however it ends (`_innerLoadStart`). The gate waits until none is, and the lend refuses meanwhile.
 - Either way, a file left and come back to ends with the result of an undisturbed scan.
 - The load's two budgets are objects of each top-level load, never reset in place: a hidden workspace view keeps its own, and they are on the App again when it is shown (`_loadBudgetsHold`). What another file's load and scan charge reaches none of the first file's reads.
+- The exception is a load still pending when another file is opened or switched to: its readers take the budgets off the App as they list, so what they read from then on is charged to the file shown.
 - A file whose view is hidden before its load has settled keeps no view: it is loaded again when shown, so a reader of its load that ran after the newer load started holds nothing of the newer one's.
 - The time a scan waits at its gate for a load is not counted on its clock (`INNER_TIME_MS`).
 - A stopped run still finishing a file starts no worker job, and a new run of the same scan waits for it (`InnerScan.RUNS`).

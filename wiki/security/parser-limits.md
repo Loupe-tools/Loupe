@@ -45,7 +45,8 @@ The verdict, the Summary and the report carry every **Analysis incomplete** row.
 | `MAX_FOLDER_ENTRIES` | 4,096 | Files and folders walked in a dropped folder: a note says when the list was cut |
 
 - One archive budget covers an opened file and every archive inside it. The contents scan and each analysis by the MCP server have their own.
-- Each file opened (not drilled into) gets a new budget. A file opened beside it, or switched to and back, never spends it; going back into a file never refills it.
+- Each file opened (not drilled into) gets a new budget. A file opened beside it, or switched to and back, does not spend it; going back into a file never refills it.
+- A load still pending when another file is shown charges what it reads from then on to the file shown. Each budget still stops at its own cap.
 - It counts the bytes Loupe really unpacks, not the sizes an archive declares. Listing costs entries only.
 - When it runs out, the files not reached are marked as such.
 - Files stored without compression (RAR, ISO, TAR) are slices of the opened file. The contents scan's limits bound them.
