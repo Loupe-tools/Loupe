@@ -176,3 +176,20 @@ test('codeFirst: scripts, pages and binaries before data, then media; stable', (
   assert.deepEqual(Array.from(InnerFiles.codeFirst(list), e => e.path),
     ['js/app.js', 'popup.html', 'lib/core.wasm', 'js/b.js', 'data.json', 'b.svg', 'v1.2/notes', 'images/a.png', 'fonts/x.woff2']);
 });
+
+test('codeFirst: what carries active content or other files ranks with code', () => {
+  const carriers = ['a.docm', 'b.XLSX', 'c.pdf', 'd.rtf', 'e.lnk', 'f.msi', 'g.zip', 'h.7z', 'i.iso', 'j.eml', 'k.one', 'l.library-ms', 'm.tar.gz', 'n.appx', 'o.class'];
+  for (const p of carriers) assert.equal(InnerFiles._rank(InnerFiles.entry('dir/' + p, 1, () => null)), 0, p);
+  for (const p of ['readme.txt', 'data.xml', 'LICENSE', '.hidden', 'x.json']) assert.equal(InnerFiles._rank(InnerFiles.entry(p, 1, () => null)), 1, p);
+  assert.equal(InnerFiles._rank(InnerFiles.entry('x.png', 1, () => null)), 2);
+  // A container that knows an entry is code says so whatever its name.
+  assert.equal(InnerFiles._rank(InnerFiles.entry('x.png', 1, () => null), () => true), 0);
+});
+
+test('rankCode marks the scan order and keeps the list in its own', () => {
+  const list = ['a.txt', 'b.png', 'c.vbs', 'd.txt'].map(p => InnerFiles.entry(p, 1, () => null));
+  const same = InnerFiles.rankCode(list);
+  assert.equal(same, list);
+  assert.deepEqual(list.map(e => e.path), ['a.txt', 'b.png', 'c.vbs', 'd.txt']);
+  assert.deepEqual(list.map(e => e.rank), [1, 2, 0, 1]);
+});

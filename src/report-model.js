@@ -555,6 +555,10 @@ const LoupeReport = (() => {
       };
       d.reason = clip(ctx, it.reason || null);
       d.cut.detail = true;
+      // A container whose own files the scan has not reached yet (it goes
+      // level by level): its verdict is not final.
+      const n = num(it.waiting);
+      if (n) d.scan = { state: 'pending', why: null, total: n, analysed: 0, skipped: 0, limit: null };
     } else {
       d.status = it.status === 'pending' ? 'pending' : 'skipped';
       d.why = it.status === 'pending' ? null : (it.why || 'error');
@@ -568,20 +572,19 @@ const LoupeReport = (() => {
   }
 
   // The members of a container: the rows the contents scan filled in, then
-  // anything listed it has not reached.
-  function memberList(ctx, f, input) {
+  // anything listed it has not reached. Records (`{ path, it }`, `it` an
+  // item or a stub's fields); a record is made into a draft only when a
+  // node can list it (`placeMembers`).
+  function memberList(f, input, listedOverride) {
     const out = [];
     const have = new Set();
     const items = f.inner && Array.isArray(f.inner.items) ? f.inner.items : [];
     for (const it of items) {
       if (!it) continue;
       have.add(it.path);
-      const d = it.report ? Object.assign({}, it.report) : memberStub(ctx, it);
-      // Its place in this container, whatever it was captured as.
-      d.path = clip(ctx, it.path);
-      out.push({ path: it.path, draft: d });
+      out.push({ path: it.path, it });
     }
-    const listed = Array.isArray(f._innerFiles) ? f._innerFiles : [];
+    const listed = listedOverride ? [] : (Array.isArray(f._innerFiles) ? f._innerFiles : []);
     const scanDone = f.inner && f.inner.state === 'done';
     for (const e of listed) {
       if (!e || have.has(e.path)) continue;
@@ -591,24 +594,77 @@ const LoupeReport = (() => {
       else if (e.skip) stub = { path: e.path, name: e.name, size: e.size, status: 'skipped', why: e.skip };
       else if (!scanDone) stub = { path: e.path, name: e.name, size: e.size, status: 'pending' };
       else continue;
-      out.push({ path: e.path, draft: memberStub(ctx, stub) });
+      out.push({ path: e.path, it: stub });
     }
     return out;
   }
 
-  function scanOf(f, input) {
-    const listed = Array.isArray(f._innerFiles) ? f._innerFiles.length : 0;
-    if (!listed && !(f.inner && f.inner.items && f.inner.items.length)) return null;
-    if (input.innerSkipped) {
-      return { state: 'skipped', why: input.innerSkipped, total: listed, analysed: 0, skipped: 0, limit: null };
+  // A member record's draft: its node from the scan, else a stub of its row.
+  function memberDraft(ctx, m) {
+    const it = m.it;
+    const d = it.report ? Object.assign({}, it.report) : memberStub(ctx, it);
+    // Its place in this container, whatever it was captured as.
+    d.path = clip(ctx, it.path);
+    d.seg = m.seg;
+    return d;
+  }
+
+  // What `memberDraft` would count as cut strings, without making it.
+  function memberClips(ctx, it) {
+    const over = (s) => (s !== null && s !== undefined && String(s).length > ctx.L.string ? 1 : 0);
+    if (it.report) return over(it.path);
+    let n = over(it.name || InnerFilesBase(it.path)) + over(it.path) * 2;
+    if (it.status === 'done') {
+      n += over(it.reason || null);
+      for (const x of (Array.isArray(it.drivers) ? it.drivers : [])) n += over(x.label);
     }
-    if (!f.inner) return { state: 'pending', why: null, total: listed, analysed: 0, skipped: 0, limit: null };
+    return n;
+  }
+
+  // Whether a member's node is one `build` lists after the others (not
+  // analysed, or not yet).
+  function memberUnread(it) {
+    const st = it.report ? it.report.status : (it.status === 'done' ? 'analysed' : it.status === 'pending' ? 'pending' : 'skipped');
+    return st === 'skipped' || st === 'pending';
+  }
+
+  // `list` (member records) as drafts, as many as a node can list: `build`
+  // lists at most `rows` children of a node, the ones analysed first, so a
+  // member past `rows` in that order among the members alone is past it
+  // among all the node's children too, and is never listed. Those are
+  // counted (`trimmed`, added to the node's cut children), not made: a
+  // container of thousands of files not analysed does not keep a draft for
+  // each. Returns the drafts, in the list's order.
+  function memberDrafts(ctx, d, list) {
+    let keep = list;
+    if (list.length > ctx.L.rows) {
+      const first = new Set(list.filter(m => !memberUnread(m.it)).concat(list.filter(m => memberUnread(m.it))).slice(0, ctx.L.rows));
+      keep = list.filter(m => first.has(m));
+      for (const m of list) if (!first.has(m)) ctx.cut.strings = (ctx.cut.strings || 0) + memberClips(ctx, m.it);
+      d.trimmed = (d.trimmed || 0) + (list.length - keep.length);
+      if (!ctx.cut.strings) delete ctx.cut.strings;
+    }
+    return keep.map(m => memberDraft(ctx, m));
+  }
+
+  // `listed`: how many files the container lists, when the caller knows
+  // it and its list is not on `f` (a container the contents scan held).
+  // `inner.unreached`: files listed that the scan never reached (a limit
+  // was spent), with no row each.
+  function scanOf(f, input, listed) {
+    const n = Number.isFinite(listed) ? listed : (Array.isArray(f._innerFiles) ? f._innerFiles.length : 0);
+    if (!n && !(f.inner && f.inner.items && f.inner.items.length)) return null;
+    if (input.innerSkipped) {
+      return { state: 'skipped', why: input.innerSkipped, total: n, analysed: 0, skipped: 0, limit: null };
+    }
+    if (!f.inner) return { state: 'pending', why: null, total: n, analysed: 0, skipped: 0, limit: null };
     const items = Array.isArray(f.inner.items) ? f.inner.items : [];
     const analysed = items.filter(it => it && it.status === 'done').length;
+    const total = Math.max(n, num(f.inner.total) || 0, items.length);
+    const unreached = Math.min(Math.max(0, num(f.inner.unreached) || 0), Math.max(0, total - items.length));
     return {
       state: f.inner.state === 'done' ? 'done' : 'running', why: null,
-      total: Math.max(listed, num(f.inner.total) || 0, items.length),
-      analysed, skipped: items.length - analysed, limit: f.inner.limit || null,
+      total, analysed, skipped: items.length - analysed + unreached, limit: f.inner.limit || null,
     };
   }
 
@@ -638,8 +694,62 @@ const LoupeReport = (() => {
   }
 
   // ── Capture one file ────────────────────────────────────────────────────
+  //
+  // In two steps. `captureOwn` reads what the file's own analysis left: its
+  // facts, bodies, macros, scripts, decoded layers, embedded objects and
+  // rows. `captureFinish` adds what depends on the files inside it and on
+  // rows written after its analysis: its members, its scan, its verdict
+  // and those rows. `capture` is both at once. The contents scan captures
+  // a container's own part as soon as it is analysed and finishes it once
+  // its files are done (src/app/app-inner-scan.js), so the container's
+  // findings need not be kept meanwhile; the draft is the one `capture`
+  // makes of the findings with everything on them.
 
-  function capture(input, opts) {
+  // Rows split as `splitRows` does, kept in parts so that rows written
+  // later can be put where they would have been: `ext` (externalRefs),
+  // `str` (interestingStrings). Each part keeps the first `rows` of its
+  // detections and of its indicators and counts them all; indicators are
+  // told apart across both parts, as one list.
+  function rowPart(ctx, rows, refOf, seen) {
+    const DET = detectionTypes();
+    const part = { dets: [], nDets: 0, iocs: [], nIocs: 0 };
+    for (const r of rows) {
+      if (!r || r._inner || r._iocScanPlaceholder || !r.type) continue;
+      const value = r.url != null ? r.url : r.value;
+      if (value === null || value === undefined || value === '') continue;
+      const from = refOf ? refOf(r) : null;
+      if (DET.has(r.type)) {
+        const row = detectionRow(ctx, r, from);
+        if (part.nDets++ < ctx.L.rows) part.dets.push(row);
+        continue;
+      }
+      const key = r.type + '|' + value;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = indicatorRow(ctx, r, from);
+      if (part.nIocs++ < ctx.L.rows) part.iocs.push(row);
+    }
+    return part;
+  }
+
+  // The parts as the node's lists: `capList` over their concatenation.
+  function rowsOf(ctx, d, parts, base) {
+    const join = (key, n) => {
+      const all = [];
+      let total = 0;
+      for (const p of parts) { for (const r of p[key]) if (all.length < ctx.L.rows) all.push(r); total += p[n]; }
+      return { list: all, over: Math.max(0, total - ctx.L.rows) };
+    };
+    const det = join('dets', 'nDets');
+    const ioc = join('iocs', 'nIocs');
+    const set = (key, n) => { if (n > 0) d.cut[key] = n; else delete d.cut[key]; };
+    set('detections', (base.detections || 0) + det.over);
+    set('indicators', (base.indicators || 0) + ioc.over);
+    d.detections = det.list;
+    d.indicators = ioc.list;
+  }
+
+  function captureOwn(input, opts) {
     const ctx = makeCtx(opts);
     const inp = input || {};
     const f = inp.findings || {};
@@ -655,36 +765,17 @@ const LoupeReport = (() => {
     if (d.format) d.label = d.format.label;
     d.size = num(inp.size);
     d.hashes = hashesOf(inp.hashes);
-    d.scan = scanOf(f, inp);
 
-    // Children, in the order they read best: members (and the objects
-    // that carry some of them), macros, scripts, decoded layers, the
-    // reassembled script. Placed first: rows and drivers point at them.
+    // Children other than the members, in the order they read best:
+    // the objects that carry some members, macros, scripts, decoded
+    // layers, the reassembled script. Their segments all start with `@`,
+    // which a member's never does (`segment`), so the members are given
+    // theirs apart (`captureFinish`).
     const used = new Set();
-    const placed = new Map(); // member path → path relative to this file
-    const members = memberList(ctx, f, inp);
-    const byPath = new Map(members.map(m => [m.path, m]));
     const objects = [];
     for (const o of (Array.isArray(f.oleObjects) ? f.oleObjects : [])) {
       if (!o) continue;
-      const od = objectDraft(ctx, o, used);
-      const inner = new Set();
-      for (const p of (o.payloads || [])) {
-        const m = byPath.get(p);
-        if (!m || m.taken) continue;
-        m.taken = true;
-        m.draft.seg = unique(inner, segment(p));
-        placed.set(p, od.seg + '/' + m.draft.seg);
-        od.children.push(m.draft);
-      }
-      objects.push(od);
-    }
-    const direct = [];
-    for (const m of members) {
-      if (m.taken) continue;
-      m.draft.seg = unique(used, segment(m.path));
-      placed.set(m.path, m.draft.seg);
-      direct.push(m.draft);
+      objects.push({ draft: objectDraft(ctx, o, used), payloads: Array.isArray(o.payloads) ? o.payloads.slice() : [] });
     }
     // What the format knows, from src/report-facts.js.
     const known = (typeof ReportFacts !== 'undefined')
@@ -695,35 +786,32 @@ const LoupeReport = (() => {
     const decoded = decodedDrafts(ctx, f.encodedContent, '', refs);
     for (const x of decoded) x.seg = unique(used, x.seg);
     const stitched = stitchedDraft(ctx, f, used);
-    d.children = direct.concat(objects, macros, scripts, decoded, stitched ? [stitched] : []);
+    d.children = objects.map(o => o.draft).concat(macros, scripts, decoded, stitched ? [stitched] : []);
 
     // Rows. One that came from a decoded layer, the reassembled script or
     // an embedded object points at that node (`from`).
-    const objAt = new Map(objects.map(o => [o.seg.replace(/^@object:/, ''), o.seg]));
-    function rowFrom(r) {
+    const objAt = new Map(objects.map(o => [o.draft.seg.replace(/^@object:/, ''), o.draft.seg]));
+    const stitchedSeg = stitched ? stitched.seg : null;
+    const rowFrom = (r) => {
       if (r._encodedFinding && refs.has(r._encodedFinding)) return refs.get(r._encodedFinding);
-      if (r._fromReassembly && stitched) return stitched.seg;
+      if (r._fromReassembly && stitchedSeg) return stitchedSeg;
       const m = r.type === IOC.PATTERN && /^OLE object #(\d+): /.exec(String(r.url || ''));
       if (m && objAt.has(m[1])) return objAt.get(m[1]);
       return null;
-    }
-    const rows = splitRows(ctx, (f.externalRefs || []).concat(f.interestingStrings || []), rowFrom);
-    d.detections = rows.detections;
-    d.indicators = rows.indicators;
+    };
+    const base = { detections: d.cut.detections || 0, indicators: d.cut.indicators || 0 };
+    const seen = new Set();
+    const parts = {
+      ext: rowPart(ctx, f.externalRefs || [], rowFrom, seen),
+      str: rowPart(ctx, f.interestingStrings || [], rowFrom, seen),
+    };
+    rowsOf(ctx, d, [parts.ext, parts.str], base);
     if (f._iocTruncation && f._iocTruncation.droppedByType instanceof Map) {
       let n = 0;
       for (const c of f._iocTruncation.droppedByType.values()) n += c || 0;
       if (n) d.cut.sweep = n;
     }
-
-    // Verdict: the same call the contents scan makes for its row. A
-    // driver links to the node it came from: a member, a decoded layer, an
-    // embedded object or the reassembled script.
-    const v = Verdict.compute(f);
-    const innerAt = new Map();
-    for (const it of (f.inner && Array.isArray(f.inner.items) ? f.inner.items : [])) {
-      if (it && placed.has(it.path)) innerAt.set(Verdict.innerLabel(it), placed.get(it.path));
-    }
+    // Where a driver links: the node a decoded payload or a row came from.
     const decodedAt = new Map();
     for (const ef of (Array.isArray(f.encodedContent) ? f.encodedContent : [])) {
       if (!ef || !refs.has(ef)) continue;
@@ -737,25 +825,6 @@ const LoupeReport = (() => {
       const label = r ? String(r.url || r.value || r.note || '').trim() : '';
       if (at && label && !rowAt.has(label)) rowAt.set(label, at);
     }
-    const linkOf = (x) => {
-      if (x.source === 'inner') return innerAt.get(x.label) || null;
-      if (x.source === 'decoded') return decodedAt.get(x.label + '|' + x.severity) || null;
-      if (x.source === 'finding') return rowAt.get(x.label) || null;
-      return null;
-    };
-    d.severity = v.tier;
-    d.verdict = {
-      tier: v.tier, rendererTier: v.rendererTier, explained: v.explained,
-      rendererExplained: v.rendererExplained, driverCount: v.driverCount,
-      drivers: v.drivers.map(x => ({
-        source: x.source, severity: sev(x.severity), label: clip(ctx, x.label),
-        detail: clip(ctx, x.detail || null), node: linkOf(x),
-      })),
-    };
-    d.reason = v.drivers.length ? clip(ctx, driverReason(v.drivers[0])) : null;
-    // Analysed, but not all of it could be read (`analysisIncomplete`, a
-    // file inside that could not be read): the rows say what.
-    if (Array.isArray(v.incomplete) && v.incomplete.length) d.status = 'incomplete';
 
     // Facts.
     const facts = [];
@@ -783,9 +852,16 @@ const LoupeReport = (() => {
       const g = columnsGroup(ctx, 'riskReasons', 'Risk reasons', cols.map(c => c[0]), reasonRows.map(r => cols.map(c => c[1](r))));
       if (g) facts.push(g);
     }
+    // A gauge read within the verdict's range (a native binary's risk
+    // score): read again for the verdict `captureFinish` computes.
+    let gauge = null;
     for (const g of known.groups) {
       const x = specGroup(ctx, g);
       if (x) facts.push(x);
+      if (x && g.gauge && Array.isArray(x.fields)) {
+        const field = x.fields.find(fl => fl.key === g.gauge.field);
+        if (field && Number.isFinite(g.gauge.raw)) gauge = { field, raw: g.gauge.raw };
+      }
     }
     const skip = {};
     if (Array.isArray(f.oleObjects) && f.oleObjects.length) skip.embeddedObjects = true;
@@ -798,7 +874,118 @@ const LoupeReport = (() => {
     if (f.reportFileText !== false) {
       bodyOf(ctx, d, 'text', 'File text', null, typeof inp.text === 'string' ? inp.text : '');
     }
+    return { d, ctx, objects, parts, base, rowFrom: { objAt }, decodedAt, rowAt, gauge };
+  }
+
+  // `x`: { findings (the file's findings, or as much of them as `scanOf`
+  // and the drivers' links read: `inner`), verdict (`Verdict.compute` of
+  // the findings, when the caller has it: the contents scan finishes a
+  // container's verdict from what it kept, `Verdict.finish`), members
+  // (member records, `memberList`), listed (the count of files it lists,
+  // when not on `findings`), innerSkipped, extra: detection and indicator
+  // rows written on the file after its own part was captured
+  // ({ externalRefs, interestingStrings }: the contents scan's note of
+  // files inside it did not reach) }.
+  function captureFinish(own, x) {
+    const d = own.d;
+    const ctx = own.ctx;
+    ctx.cut = d.cut;
+    const f = x.findings || {};
+    const extra = x.extra || null;
+    d.scan = scanOf(f, { innerSkipped: x.innerSkipped || null }, x.listed);
+
+    // The members: those an embedded object carries under it, the others
+    // first among the children. A draft the scan's memory budget cut to
+    // its row keeps only its members and objects (`retain`).
+    const members = x.members || [];
+    const byPath = new Map(members.map(m => [m.path, m]));
+    const placed = new Map(); // member path → path relative to this file
+    const liveObjects = own.objects.filter(o => d.children.includes(o.draft));
+    for (const o of own.objects) {
+      const inner = new Set();
+      const kids = [];
+      for (const p of o.payloads) {
+        const m = byPath.get(p);
+        if (!m || m.taken) continue;
+        m.taken = true;
+        m.seg = unique(inner, segment(p));
+        placed.set(p, o.draft.seg + '/' + m.seg);
+        kids.push(m);
+      }
+      o.draft.children = memberDrafts(ctx, o.draft, kids);
+    }
+    const used = new Set();
+    const direct = [];
+    for (const m of members) {
+      if (m.taken) continue;
+      m.seg = unique(used, segment(m.path));
+      placed.set(m.path, m.seg);
+      direct.push(m);
+    }
+    const others = d.children.filter(c => !own.objects.some(o => o.draft === c));
+    d.children = memberDrafts(ctx, d, direct).concat(liveObjects.map(o => o.draft), others);
+
+    // Rows written after the analysis come after its externalRefs, as
+    // they would have on its findings. A draft cut to its row keeps none.
+    // (`retain` marks a draft it cut to its row: `cut.detail`.)
+    const cutToRow = !!d.cut.detail;
+    if (extra && !cutToRow && ((extra.externalRefs && extra.externalRefs.length) || (extra.interestingStrings && extra.interestingStrings.length))) {
+      const objAt = own.rowFrom.objAt;
+      const refOf = (r) => {
+        const m = r.type === IOC.PATTERN && /^OLE object #(\d+): /.exec(String(r.url || ''));
+        return m && objAt.has(m[1]) ? objAt.get(m[1]) : null;
+      };
+      // Indicators already listed are not listed again (the parts kept
+      // the first `rows` of each; a reader writes detections).
+      const seen = new Set(own.parts.ext.iocs.concat(own.parts.str.iocs).map(r => r.type + '|' + r.value));
+      const ext2 = rowPart(ctx, extra.externalRefs || [], refOf, seen);
+      const str2 = rowPart(ctx, extra.interestingStrings || [], refOf, seen);
+      rowsOf(ctx, d, [own.parts.ext, ext2, own.parts.str, str2], own.base);
+      for (const r of (extra.externalRefs || [])) {
+        const at = r && !r._inner ? refOf(r) : null;
+        const label = r ? String(r.url || r.value || r.note || '').trim() : '';
+        if (at && label && !own.rowAt.has(label)) own.rowAt.set(label, at);
+      }
+    }
+    // Verdict: the same call the contents scan makes for its row. A
+    // driver links to the node it came from: a member, a decoded layer, an
+    // embedded object or the reassembled script.
+    const v = x.verdict || Verdict.compute(f);
+    const innerAt = new Map();
+    for (const it of (f.inner && Array.isArray(f.inner.items) ? f.inner.items : [])) {
+      if (it && placed.has(it.path)) innerAt.set(Verdict.innerLabel(it), placed.get(it.path));
+    }
+    const linkOf = (y) => {
+      if (y.source === 'inner') return innerAt.get(y.label) || null;
+      if (y.source === 'decoded') return own.decodedAt.get(y.label + '|' + y.severity) || null;
+      if (y.source === 'finding') return own.rowAt.get(y.label) || null;
+      return null;
+    };
+    d.severity = v.tier;
+    d.verdict = {
+      tier: v.tier, rendererTier: v.rendererTier, explained: v.explained,
+      rendererExplained: v.rendererExplained, driverCount: v.driverCount,
+      drivers: v.drivers.map(y => ({
+        source: y.source, severity: sev(y.severity), label: clip(ctx, y.label),
+        detail: clip(ctx, y.detail || null), node: linkOf(y),
+      })),
+    };
+    d.reason = v.drivers.length ? clip(ctx, driverReason(v.drivers[0])) : null;
+    // Analysed, but not all of it could be read (`analysisIncomplete`, a
+    // file inside that could not be read): the rows say what.
+    d.status = Array.isArray(v.incomplete) && v.incomplete.length ? 'incomplete' : 'analysed';
+    if (own.gauge && typeof BinaryVerdict !== 'undefined' && BinaryVerdict.gauge) {
+      own.gauge.field.value = BinaryVerdict.gauge(own.gauge.raw, v.tier) + ' / 100';
+    }
     return d;
+  }
+
+  function capture(input, opts) {
+    const inp = input || {};
+    const f = inp.findings || {};
+    return captureFinish(captureOwn(inp, opts), {
+      findings: f, members: memberList(f, inp), innerSkipped: inp.innerSkipped || null,
+    });
   }
 
   // ── The contents scan's budget ──────────────────────────────────────────
@@ -819,7 +1006,7 @@ const LoupeReport = (() => {
   }
 
   function retainer(opts) {
-    return { cap: limits(opts).bytes, used: 0, entries: [] };
+    return { cap: limits(opts).bytes, used: 0, entries: [], seq: 0, byDraft: new WeakMap() };
   }
 
   function dropBody(b) {
@@ -835,12 +1022,27 @@ const LoupeReport = (() => {
   // rated no higher than this one go first (least severe, most recent
   // first); if that is not enough, this draft keeps only what its row
   // shows. Returns the draft to keep.
+  // A draft retained before (a container's own part, which the contents
+  // scan retains when the container is analysed and again once it is
+  // finished: `captureFinish`) is counted again at its size and rank now,
+  // as the latest.
   function retain(budget, draft) {
     const own = ownParts(draft, true);
     const rank = rankOf(draft.severity);
-    const entry = { draft, rank, bodies: own.bodies, size: own.size, order: budget.entries.length };
-    budget.entries.push(entry);
-    budget.used += own.size;
+    if (!Number.isFinite(budget.seq)) budget.seq = budget.entries.length;
+    let entry = budget.byDraft ? budget.byDraft.get(draft) : null;
+    if (entry) {
+      budget.used += own.size - entry.size;
+      entry.size = own.size;
+      entry.rank = rank;
+      entry.bodies = own.bodies;
+      entry.order = budget.seq++;
+    } else {
+      entry = { draft, rank, bodies: own.bodies, size: own.size, order: budget.seq++ };
+      budget.entries.push(entry);
+      if (budget.byDraft) budget.byDraft.set(draft, entry);
+      budget.used += own.size;
+    }
     if (budget.used <= budget.cap) return draft;
     const cands = budget.entries.filter(e => e.rank <= rank)
       .sort((a, b) => (a.rank - b.rank) || (b.order - a.order));
@@ -888,15 +1090,20 @@ const LoupeReport = (() => {
     rootDraft.seg = '';
 
     // Which drafts make it: level by level, so a deep chain cannot crowd
-    // out the top of the tree. A node lists at most `rows` children.
+    // out the top of the tree. A node lists at most `rows` children; one
+    // with more lists the files analysed first (in their order, as all
+    // children are), so a container read past a limit of the contents
+    // scan shows what was read, wherever its lister placed it.
     const keep = new Set([rootDraft]);
     const cutChildren = new Map();
+    const unread = (c) => c.kind === 'file' && (c.status === 'skipped' || c.status === 'pending');
+    const readFirst = (list) => (list.length > L.rows ? list.filter(c => !unread(c)).concat(list.filter(unread)) : list);
     let queue = [rootDraft];
     while (queue.length) {
       const next = [];
       for (const dr of queue) {
         let n = 0;
-        for (const c of dr.children) {
+        for (const c of readFirst(dr.children)) {
           if (n >= L.rows || keep.size >= L.nodes) {
             cutChildren.set(dr, (cutChildren.get(dr) || 0) + 1);
             continue;
@@ -946,7 +1153,8 @@ const LoupeReport = (() => {
           kept: b.text ? b.text.length : 0, truncated: !!b.truncated,
         };
       });
-      const cc = cutChildren.get(dr);
+      // Members `captureFinish` did not make: past what a node lists.
+      const cc = (cutChildren.get(dr) || 0) + (dr.trimmed || 0);
       if (cc) cut.children = (cut.children || 0) + cc;
       byId.set(id, node);
       if (dr.kind === 'file') files.push(node);
@@ -1159,7 +1367,7 @@ const LoupeReport = (() => {
 
   return Object.freeze({
     SCHEMA, VERSION, KINDS, limits, segment, driverReason,
-    capture, build, retainer, retain, outline, artifact, read, indicators, nodeCount,
+    capture, captureOwn, captureFinish, memberList, build, retainer, retain, outline, artifact, read, indicators, nodeCount,
   });
 })();
 

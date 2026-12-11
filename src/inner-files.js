@@ -22,11 +22,24 @@
 // that is not the last part of `path` (two attachments with one name),
 // `skip`, a reason not to analyse it (`InnerFiles.skipped`), `overCap`, set
 // when its header declares more than the per-file cap (the scan then tries
-// it under a clock of its own and passes `read` that clock, `fromZip`),
-// and `owner`,
-// the reader it comes out of: while the contents scan analyses a member
-// (and what is inside it), the member is on `InnerFiles.active`, so a
-// reader can tell that its state is still needed (`InnerFiles.holding`).
+// it after the other members of its container, under a clock of its own,
+// and passes `read` that clock, `fromZip`), `rank`, the order the scan reads it
+// in among its container's members (`InnerFiles.rankCode`: code first; the
+// list keeps its own order), and `owner`,
+// the reader it comes out of: while the contents scan analyses a member,
+// the member is on `InnerFiles.active`, so a reader can tell that its state
+// is still needed (`InnerFiles.holding`).
+//
+// What a read charges. A reader whose `read` charges a budget of the load
+// (the archive budget, `ArchiveBudget`; the decode budget, `CodecBudget`,
+// and the clock its top keeps) counts what each read charged when the
+// read is given `how.account` (`InnerFiles.account`; the contents scan
+// passes one per run, src/app/app-inner-scan.js): `InnerFiles.counted`
+// around the read, over a lane of its own (`budget.lane()`) or over the
+// budget itself when the read is synchronous, so the count is that read's
+// and nothing another read or load charged meanwhile. A run of the scan
+// that is thrown away gives it back. `read(how)`: `how` may also carry the
+// clock of a member marked `overCap`.
 //
 // List every member the view shows as a file, including the ones that
 // cannot be read (`InnerFiles.unreadable`): their rows then say "not
@@ -84,9 +97,11 @@ const InnerFiles = {
   },
 
   // The members the contents scan is analysing now, outermost first: one
-  // is entered when its bytes have come out and left when its analysis,
-  // and the scan of what it holds, is done. Scans run depth first, so a
-  // read made meanwhile is of a file inside these.
+  // is entered when its bytes have come out of the opened file's listing
+  // and left when its own analysis, and the reading of its own files, is
+  // done. The scan reads a container's files in its turn, before it is
+  // left (src/app/app-inner-scan.js), so a read made meanwhile is of a
+  // file inside these, and the next is of the member after it.
   active: [],
 
   enter(entry) {
@@ -171,7 +186,11 @@ const InnerFiles = {
   // has run out, as a reader that trusts the header does. At most
   // MAX_ENTRIES are listed. `opts`:
   //   codeFirst  order the list with `InnerFiles.codeFirst` before the cut:
-  //              code first whatever its ratio.
+  //              code first whatever its ratio (a package).
+  //   rankCode   keep the list in that order, and mark each member's
+  //              `rank` (`InnerFiles.rankCode`): the contents scan reads
+  //              code first, and a list cut at MAX_ENTRIES keeps code
+  //              first (an archive whose members are read one by one).
   //   findings   the container's findings: a listing cut at MAX_ENTRIES,
   //              and a read that stops for a reason the member's row
   //              alone does not explain (the archive budget, a member
@@ -203,12 +222,19 @@ const InnerFiles = {
     const both = light.concat(heavy);
     const ordered = o.codeFirst ? InnerFiles.codeFirst(both) : both;
     const cap = InnerFiles.maxBytes();
-    const all = ordered.filter(x => !(x.declared > cap)).concat(ordered.filter(x => x.declared > cap));
+    let all = ordered.filter(x => !(x.declared > cap)).concat(ordered.filter(x => x.declared > cap));
+    if (o.rankCode && all.length > maxEntries) {
+      // The members listed are the first in scan order, listed in their own.
+      const keep = new Set(all.map((x, i) => [InnerFiles._rank(x), i, x]).sort((p, q) => p[0] - q[0] || p[1] - q[1])
+        .slice(0, maxEntries).map(t => t[2]));
+      all = all.filter(x => keep.has(x)).concat(all.filter(x => !keep.has(x)));
+    }
     const out = all.slice(0, maxEntries).map(({ path, declared, entry }) => {
-      const e = InnerFiles.entry(path, 0, (clock) => InnerFiles._zipMember(entry, path, declared, agg, say, clock));
+      const e = InnerFiles.entry(path, 0, (how) => InnerFiles._zipMember(entry, path, declared, agg, say, how));
       if (declared > cap) e.overCap = true;
       return e;
     });
+    if (o.rankCode) InnerFiles.rankCode(out);
     if (all.length > out.length) {
       say('listed', `${all.length.toLocaleString('en-US')} files; the first ${out.length.toLocaleString('en-US')} are listed`);
     }
@@ -250,8 +276,15 @@ const InnerFiles = {
   // member is read under the scan's `clock` ({ deadline }, as
   // `readZipEntry` takes it) and what a refused read of it inflated is
   // charged to no budget, so trying it takes nothing from the members and
-  // readers that draw on one.
-  async _zipMember(entry, path, declared, agg, say, clock) {
+  // readers that draw on one. `how`: the read's terms (the clock, the
+  // account of what it charges).
+  _zipMember(entry, path, declared, agg, say, how) {
+    // Reads of a ZIP's members may run side by side: a lane for each.
+    const lane = agg && how && how.account ? agg.lane() : null;
+    return InnerFiles.counted(how, [[agg, lane]], () => InnerFiles._zipRead(entry, path, declared, lane || agg, say, how));
+  },
+
+  async _zipRead(entry, path, declared, agg, say, clock) {
     const info = {};
     const over = declared > InnerFiles.maxBytes();
     const refused = () => { if (!over && agg && info.got) agg.decoded(info.got); };
@@ -281,18 +314,176 @@ const InnerFiles = {
   // media. Stable within each group. The order only decides what is
   // analysed before a limit; each file is still analysed by its bytes.
   // `isCode(entry)`: the container knows an entry is code whatever its
-  // name says (a script it extracted).
+  // name says (a script it extracted). The listers that use it (browser
+  // extensions, MSIX, npm, AutoIt, packed Python) list their members in
+  // this order: it is their list, so it does not change.
   codeFirst(list, isCode) {
-    const CODE = /^(?:js|mjs|cjs|jsm|ts|html?|xhtml|xul|wasm|dll|exe|sys|node|so|dylib|ps1|psm1|bat|cmd|vbs|wsf|hta|sh|py|jar)$/;
-    const MEDIA = /^(?:png|jpe?g|gif|webp|ico|bmp|avif|tiff?|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|flac|m4a)$/;
-    const ext = (p) => {
-      const s = String(p || '').replace(/^.*[\\/]/, '');
-      if (typeof FileFormat !== 'undefined' && FileFormat.ext) return FileFormat.ext(s);
-      const m = /\.([A-Za-z0-9]+)$/.exec(s);
-      return m ? m[1].toLowerCase() : '';
+    const rank = (e) => {
+      if (isCode && isCode(e)) return 0;
+      const x = InnerFiles._ext(e.path);
+      return InnerFiles.PACKAGE_CODE.test(x) ? 0 : InnerFiles.MEDIA.test(x) ? 2 : 1;
     };
-    const rank = (e) => { if (isCode && isCode(e)) return 0; const x = ext(e.path); return CODE.test(x) ? 0 : MEDIA.test(x) ? 2 : 1; };
     return (list || []).map((e, i) => [rank(e), i, e]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(t => t[2]);
+  },
+
+  // The order in which the contents scan reads the members of a container
+  // whose members are stored apart, each read without decoding the ones
+  // before it (a ZIP or JAR: each member from its own local header; a TAR
+  // or ISO: a slice of the bytes), kept off the list: each entry gets its
+  // group as `rank`, the scan reads them in that order, and the list, its
+  // rows and the report keep the container's own order. What runs or
+  // carries other files first (scripts, pages, programs and libraries,
+  // Office documents, PDF, RTF, shortcuts, installers and packages,
+  // archives and disk images, e-mails), then other text and data, then
+  // images, fonts and media. The group comes from the name only: nothing
+  // has been read yet. A container whose members are decoded from a
+  // shared stream (a 7z folder, a cabinet's folders) keeps its order:
+  // reading out of order would decode the stream again. Returns `list`.
+  rankCode(list, isCode) {
+    for (const e of (list || [])) if (e) e.rank = InnerFiles._rank(e, isCode);
+    return list;
+  },
+
+  // `codeFirst`'s kinds, as the packages that use it have them.
+  PACKAGE_CODE: /^(?:js|mjs|cjs|jsm|ts|html?|xhtml|xul|wasm|dll|exe|sys|node|so|dylib|ps1|psm1|bat|cmd|vbs|wsf|hta|sh|py|jar)$/,
+  CODE: /^(?:js|mjs|cjs|jsm|jse|ts|vbs|vbe|vba|bas|wsf|wsh|wsc|sct|hta|ps1|psm1|psd1|ps1xml|bat|cmd|sh|bash|zsh|ksh|csh|command|py|pyw|pyc|pyo|pyz|php|pl|rb|lua|ahk|au3|a3x|applescript|scpt|class|jar|war|ear|html?|xhtml|xht|shtml|mht|mhtml|xul|wasm|exe|dll|sys|drv|ocx|cpl|scr|com|pif|efi|node|so|dylib|xll|msc|chm|reg|inf|doc|docm|docx|dot|dotm|dotx|xls|xlsm|xlsx|xlsb|xla|xlam|xlt|xltm|ppt|pptm|pptx|pps|ppsm|ppsx|pot|potm|ppam|sldm|odt|ods|odp|one|onepkg|pub|vsd|vsdm|vsdx|iqy|slk|rtf|pdf|lnk|url|scf|website|desktop|library-ms|searchconnector-ms|settingcontent-ms|application|appref-ms|msi|msp|msu|msix|msixbundle|appx|appxbundle|appinstaller|pkg|mpkg|dmg|deb|rpm|apk|ipa|xpi|crx|vsix|nupkg|whl|egg|snap|appimage|zip|7z|rar|cab|tar|gz|tgz|bz2|tbz2?|xz|txz|zst|lz|lzma|lz4|cpio|arj|lzh|lha|ace|iso|img|vhdx?|vmdk|wim|eml|msg)$/,
+  MEDIA: /^(?:png|jpe?g|gif|webp|ico|bmp|avif|tiff?|woff2?|ttf|otf|eot|mp[34]|webm|ogg|wav|flac|m4a)$/,
+
+  _ext(path) {
+    const s = String(path || '').replace(/^.*[\\/]/, '');
+    if (typeof FileFormat !== 'undefined' && FileFormat.ext) return FileFormat.ext(s);
+    const m = /\.([A-Za-z0-9-]+)$/.exec(s);
+    return m ? m[1].toLowerCase() : '';
+  },
+
+  // An entry's group for `rankCode`: 0 code and carriers, 1 other, 2 media.
+  _rank(e, isCode) {
+    if (isCode && isCode(e)) return 0;
+    const x = InnerFiles._ext(e && e.path);
+    return InnerFiles.CODE.test(x) ? 0 : InnerFiles.MEDIA.test(x) ? 2 : 1;
+  },
+
+  // ── What reads charged ──
+  //
+  // An account of what reads charged to the load's budgets: one per run of
+  // the contents scan. Kept per budget, and per reset of it (`epoch`): what
+  // was charged before a reset is not given back after it. `skip`: budgets
+  // not counted (the scan's own, which it sets back itself). A loan of a
+  // budget (`loan()`) is that budget, until it is cut.
+  //   add(budget, d)    d: { entries, bytes, latch } (ArchiveBudget) or
+  //                     { used, again, ms, units } (CodecBudget)
+  //   mark()            what it holds now
+  //   giveBack(since)   gives back what was added since `mark()` (all of it
+  //                     without one) and holds that mark again
+  //   touch(forget)     a reader that charged what it counts: given back
+  //                     what reads of it charged (all, or since a mark it
+  //                     was read after), the account calls `forget()`, and
+  //                     the reader lets go of what those reads left it (a
+  //                     decoder's place, a checkpoint, the last file it
+  //                     decoded), so that a file read again is charged the
+  //                     decoding its reading does: what it cost the first
+  //                     time, or more for a reader read on since (a file
+  //                     whose turn a stop cut short), never less
+  //   counts(budget)    whether it counts what `budget` is charged
+  //   of(budget)        what it holds for `budget` (for tests)
+  account(skip) {
+    const KEYS = ['entries', 'bytes', 'latch', 'used', 'again', 'ms', 'units'];
+    const rows = new Map();
+    // Each reader's `forget`, with when it was last touched.
+    const forgets = new Map();
+    let seq = 0;
+    const no = new Set((skip || []).map(InnerFiles.lender).filter(Boolean));
+    const copy = (r) => ({ epoch: r.epoch, d: Object.assign({}, r.d) });
+    return {
+      counts(budget) { const b = InnerFiles.lender(budget); return !!b && !no.has(b); },
+      touch(forget) { if (typeof forget === 'function') forgets.set(forget, ++seq); },
+      add(budget0, d) {
+        const budget = InnerFiles.lender(budget0);
+        if (!budget || !d || no.has(budget)) return;
+        const ep = budget.epoch || 0;
+        let r = rows.get(budget);
+        if (!r || r.epoch !== ep) { r = { epoch: ep, d: {} }; rows.set(budget, r); }
+        for (const k of KEYS) if (Number.isFinite(d[k]) && d[k] > 0) r.d[k] = (r.d[k] || 0) + d[k];
+      },
+      mark() {
+        const m = new Map();
+        for (const [b, r] of rows) m.set(b, copy(r));
+        m.seq = seq;
+        return m;
+      },
+      giveBack(since) {
+        for (const [b, r] of [...rows]) {
+          const s = since && since.get(b);
+          const base = s && s.epoch === r.epoch ? s.d : {};
+          const back = {};
+          let any = false;
+          for (const k of KEYS) {
+            const v = (r.d[k] || 0) - (base[k] || 0);
+            if (v > 0) { back[k] = v; any = true; }
+          }
+          if (any && (b.epoch || 0) === r.epoch && typeof b.giveBack === 'function') b.giveBack(back);
+          if (s && s.epoch === r.epoch) rows.set(b, copy(s));
+          else rows.delete(b);
+        }
+        const at = since && Number.isFinite(since.seq) ? since.seq : -1;
+        const fs = [...forgets].filter(([, n]) => n > at).map(([f]) => f);
+        for (const f of fs) forgets.delete(f);
+        for (const f of fs) f();
+      },
+      of(budget0) {
+        const budget = InnerFiles.lender(budget0);
+        const r = rows.get(budget);
+        return r && (budget.epoch || 0) === r.epoch ? Object.assign({}, r.d) : {};
+      },
+    };
+  },
+
+  // The budget `b` is: the one it stands for while it is a loan of it
+  // (`ArchiveBudget.loan`, `CodecBudget.loan`), else itself.
+  lender(b) {
+    let x = b;
+    for (let i = 0; x && x.lent && i < 8; i++) x = x.lent;
+    return x || null;
+  },
+
+  // What `b` has been charged so far, as an account counts it.
+  _tally(b) {
+    if (!b) return null;
+    if (typeof b.decoded === 'function') return { entries: b.entries || 0, bytes: b.bytes || 0, latch: b.latched || 0 };
+    const c = b.clock || null;
+    return { used: b.used || 0, again: b.again || 0, ms: c ? c.ms || 0 : 0, units: c ? c.units || 0 : 0 };
+  },
+
+  // `work()` (a read; its value or a Promise of it), adding to
+  // `how.account` what it charged: for each [budget, via] of `pairs`, what
+  // `via` (a lane of `budget` that nothing else charges meanwhile, or
+  // `budget` itself when `work` is synchronous) was charged while it ran,
+  // counted against `budget`. A budget reset meanwhile counts nothing:
+  // what of it came before the reset is not known. `forget`: what the
+  // account calls when it gives all it holds back (`touch`), for a reader
+  // that keeps something of a read for the next; only a reader that
+  // charges a budget the account counts is kept by it.
+  counted(how, pairs, work, forget) {
+    const acct = how && how.account;
+    const on = acct ? (pairs || []).filter(p => p && p[0] && p[1]) : [];
+    if (!on.length) return work();
+    if (forget && acct.touch && on.some(([b]) => !acct.counts || acct.counts(b))) acct.touch(forget);
+    const before = on.map(([b, via]) => [b.epoch || 0, InnerFiles._tally(via)]);
+    const add = () => {
+      on.forEach(([b, via], i) => {
+        if ((b.epoch || 0) !== before[i][0]) return;
+        const a = InnerFiles._tally(via), z = before[i][1], d = {};
+        for (const k of Object.keys(a)) d[k] = a[k] - z[k];
+        acct.add(b, d);
+      });
+    };
+    let out;
+    try { out = work(); } catch (e) { add(); throw e; }
+    if (out && typeof out.then === 'function') {
+      return out.then((v) => { add(); return v; }, (e) => { add(); throw e; });
+    }
+    add();
+    return out;
   },
 
   // The largest member the contents scan will extract.

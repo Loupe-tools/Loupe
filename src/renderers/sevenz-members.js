@@ -87,8 +87,10 @@
 // dropped first. Never dropped for room: the one reading, and the
 // decoders of the archives it is inside of (the containers whose members
 // the contents scan is analysing, `InnerFiles.active`, at most
-// INNER_MAX_DEPTH − 1 of them), whose next member is read as soon as the
-// scan inside comes back; nor for idleness while one of their members is
+// INNER_MAX_DEPTH − 1 of them; the scan reads a nested archive's members
+// one after the other in its turn, so it is at most one: a member of the
+// opened file, whose archive's next member is read once that member's
+// analysis is done); nor for idleness while one of their members is
 // analysed. So at most INNER_MAX_DEPTH folders' decoders are held past
 // SEVENZ_LIVE_BYTES, each within the SEVENZ_MEMBER_* caps. Reads are one
 // at a time across every archive, so a decoder is never dropped in the
@@ -222,7 +224,7 @@ const SevenZMembers = (() => {
       const fd = arc.layout.folders[slot];
       this.need = fd.need || 0;
       const packs = fd.packs.map(([off, size]) => arc.bytes.subarray(off, off + size));
-      const o = codecOpts(arc.decodeBudget, this.signal, Date.now() + L().INNER_TIME_MS);
+      const o = codecOpts(arc.decodeLane || arc.decodeBudget, this.signal, Date.now() + L().INNER_TIME_MS);
       // What its coders read of each packed stream (`_atEnd`).
       this.uses = o.packUse = [];
       this.stream = SevenZFolder.open(spec(fd), packs, o);
@@ -286,6 +288,12 @@ const SevenZMembers = (() => {
       this.findings = ctx.findings || null;
       this.archiveBudget = ctx.archiveBudget || null;
       this.decodeBudget = ctx.decodeBudget || null;
+      // What its reads charge goes through lanes of its own, so what each
+      // read charged is known (`read`, InnerFiles.counted): reads are one
+      // at a time, and only this archive's charge these.
+      this.archiveLane = this.archiveBudget && typeof this.archiveBudget.lane === 'function' ? this.archiveBudget.lane() : null;
+      this.decodeLane = this.decodeBudget && typeof this.decodeBudget.lane === 'function' ? this.decodeBudget.lane() : null;
+      this.forgetFn = () => this.forget();
       this.run = null;
       this.opened = new Set();     // folders whose decoder has been started
       this.restarts = 0;           // starts of a folder started before
@@ -316,9 +324,25 @@ const SevenZMembers = (() => {
       return n ? `; ${bytesText(n)} of what it spent went to decoding again folders Loupe started over (a decoder it had dropped, or a file before its decoder's place)` : '';
     }
 
-    /** Member `index` (a stream of the layout), at most `cap` bytes. */
-    read(index, path, cap) {
-      return serial(() => this._read(index, path, cap));
+    /** Member `index` (a stream of the layout), at most `cap` bytes.
+     *  `how`: the read's terms (InnerFiles: the account of what it
+     *  charges). */
+    read(index, path, cap, how) {
+      return serial(() => InnerFiles.counted(how, [[this.archiveBudget, this.archiveLane], [this.decodeBudget, this.decodeLane]],
+        () => this._read(index, path, cap), this.forgetFn));
+    }
+
+    /** What its reads left it is let go (its decoder, and where its
+     *  folders were decoded to: a folder read again is not decoded
+     *  "again"), between reads: what the reads it was kept for charged
+     *  was given back (InnerFiles.account), and the files read again cost
+     *  what they cost the first time. */
+    forget() {
+      return serial(() => {
+        if (this.run) this.run.drop();
+        this.opened.clear();
+        for (const fd of this.layout.folders) if (fd) fd.reached = 0;
+      });
     }
 
     async _read(index, path, cap) {
@@ -348,7 +372,8 @@ const SevenZMembers = (() => {
       }
       const from = run ? run.pos : 0;
       // The archive budget counts what is handed to the analysis: this file.
-      const agg = this.archiveBudget && typeof this.archiveBudget.decoded === 'function' ? this.archiveBudget : null;
+      const agg0 = this.archiveLane || this.archiveBudget;
+      const agg = agg0 && typeof agg0.decoded === 'function' ? agg0 : null;
       if (agg && agg.bytesLeft < want) {
         const capB = typeof ArchiveBudget !== 'undefined' && ArchiveBudget._byteCap ? ArchiveBudget._byteCap() : P.MAX_AGGREGATE_DECOMPRESSED_BYTES;
         const of = `the archive budget of ${bytesText(capB)} for files unpacked from the opened file`;
@@ -395,7 +420,11 @@ const SevenZMembers = (() => {
           const spent = load.used - u0;
           const span = run.pos - p0;
           const part = span > 0 ? Math.round(spent * Math.min(1, (run.redoTo - p0) / span)) : spent;
-          if (part > 0) { this.again += part; load.again = (load.again || 0) + part; }
+          if (part > 0) {
+            this.again += part;
+            load.again = (load.again || 0) + part;
+            if (this.decodeLane) this.decodeLane.again += part;
+          }
         }
         return c;
       };
@@ -619,7 +648,7 @@ const SevenZMembers = (() => {
         continue;
       }
       const index = f.stream;
-      const e = InnerFiles.entry(path, f.size, () => arc.read(index, path));
+      const e = InnerFiles.entry(path, f.size, (how) => arc.read(index, path, undefined, how));
       e.owner = arc;
       out.push(e);
     }

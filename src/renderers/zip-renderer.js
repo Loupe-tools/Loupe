@@ -244,11 +244,13 @@ class ZipRenderer {
 
   // `findings._innerFiles` for a ZIP (a JSZip instance).
   // What a read of a member stops on is said on this archive's findings.
+  // The contents scan reads its members code first (`rankCode`).
   _zipInner(zip) {
-    return InnerFiles.fromZip(zip, null, { findings: this._findings || null, label: 'the ZIP archive' });
+    return InnerFiles.fromZip(zip, null, { findings: this._findings || null, label: 'the ZIP archive', rankCode: true });
   }
 
-  // `findings._innerFiles` for a TAR: every regular file with data.
+  // `findings._innerFiles` for a TAR: every regular file with data, read
+  // by the contents scan code first (`InnerFiles.rankCode`).
   _tarInner(bytes, entries) {
     const out = [];
     for (const e of entries) {
@@ -256,7 +258,7 @@ class ZipRenderer {
       out.push(InnerFiles.entry(e.path, e.sparseRealSize != null ? e.sparseRealSize : e.size,
         () => TarParser.extractEntry(bytes, e)));
     }
-    return out;
+    return InnerFiles.rankCode(out);
   }
 
   _guessFilename(bytes, baseName) {

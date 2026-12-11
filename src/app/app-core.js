@@ -1545,7 +1545,10 @@ class App {
     // existing call site (file picker, drag/drop, paste, _handleFiles,
     // _clearFile, …) inherits the budget reset for free, and a future
     // refactor cannot accidentally clear one without the other. See
-    // `src/archive-budget.js` (H5).
+    // `src/archive-budget.js` (H5). A contents scan's budgets lent to the
+    // App for an analysis that is under way are never what a load resets
+    // or holds: the load gets budgets of its own (`_innerLoansEnd`).
+    if (typeof this._innerLoansEnd === 'function') this._innerLoansEnd(true);
     if (this._archiveBudget && typeof this._archiveBudget.reset === 'function') {
       this._archiveBudget.reset();
     }
