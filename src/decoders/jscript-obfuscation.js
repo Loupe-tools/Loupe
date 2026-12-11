@@ -1947,6 +1947,11 @@ const JsEval = (() => {
       // (A prototype: the names written to it are each marked as changed,
       // `loseBuiltins`; what they hold is not known.)
       if (o.t === 'host' && o.proto) { this.touch(o); for (const k of Array.from(o.p.keys())) o.p.set(k, unk(LOST)); return; }
+      // (A host object of the model's, or the files it keeps: what it
+      // holds is not known now. That is no call not followed: without the
+      // model there is nothing of it to lose, and a loop cut short that
+      // wrote it goes on as it would without the model, `loop`.)
+      if (o.t === 'host' && (o.com || o === this.filesObj)) { this.touch(o); for (const k of Array.from(o.p.keys())) o.p.set(k, unk(LOST)); return; }
       if (o.t === 'native' || o.t === 'host') { this.anyKey(o); return; }
       // (What its items came from, it holds still: `tag`; numbers only,
       // `noteNums`.)
@@ -5893,10 +5898,18 @@ const JsEval = (() => {
         this.setPos(o, 0);
         return undefined;
       }
-      // (Not open, as far as the model has seen: what it holds is not
-      // known.)
-      if (open !== GONE && !open.includes(true)) { this.hs(o, H_OPEN, unk(LOST)); this.hs(o, H_BUF, unk(LOST)); this.setPos(o, null); }
-      if (key === 'close') { this.hs(o, H_OPEN, false); this.hs(o, H_BUF, undefined); this.setPos(o, 0); return undefined; }
+      // (Not open, as far as the model has seen, never opened or closed:
+      // the object throws, and the evaluation goes on as without the
+      // model, the stream holding what it held, empty when it never held
+      // anything, from where it stood. Closed, it keeps it: Open starts
+      // it anew.)
+      if (open !== GONE && !open.includes(true)) {
+        this.hs(o, H_OPEN, true);
+        const hb = this.hgAll(o, H_BUF);
+        if (hb !== GONE && hb.every(x => x === undefined)) this.hs(o, H_BUF, { st: true, b: new Uint8Array(0) });
+        if (!o.p.has('position')) this.setPos(o, 0);
+      }
+      if (key === 'close') { this.hs(o, H_OPEN, false); return undefined; }
       const buf = this.bufOf(o);
       const known = !!(buf && buf.b);
       const pos = this.posOf(o);

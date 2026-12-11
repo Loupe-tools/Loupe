@@ -325,10 +325,10 @@ test('hostile: the model\'s own state cannot be written by the script', () => {
     + "try { s.SaveToFile('C:\\\\a.exe'); } catch (e) {} new ActiveXObject('WScript.Shell').Run('C:\\\\a.exe');";
   const { r, said } = run(src);
   // (A stream never opened, as far as the model has seen: what it holds
-  // is not known, never the answer the script put under the model's
-  // names. Whether SaveToFile throws there is not judged: what it writes
-  // is not known.)
-  assert.ok(r.effects.filter(e => e.kind === 'write').every(e => e.content === 'not known'));
+  // is what it held, nothing, never the answer the script put under the
+  // model's names. Whether SaveToFile throws there is not judged: it
+  // writes that.)
+  assert.deepEqual(r.effects.filter(e => e.kind === 'write').map(e => e.content), ['0 bytes the script built']);
   assert.ok(!r.needs.some(n => n.usedBy.length));
   assert.deepEqual(said, []);
 });
@@ -971,7 +971,10 @@ test('hostile: long command lines, wildcards and versioned names take time in pr
   const vague = run("var f = new ActiveXObject('Scripting.FileSystemObject'); var s = new ActiveXObject('ADODB.Stream'); s.Open(); s.Type = 1; s.Write(WScript.Arguments(0));"
     + " for (var i = 0; i < 300; i++) s.SaveToFile('C:\\\\t\\\\' + i + WScript.Arguments(1), 2); for (var i = 0; i < 300; i++) { var t = f.CreateTextFile('C:\\\\t\\\\k' + i, true); t.Close(); }"
     + " for (var j = 0; j < 100000; j++) { f.DeleteFile(WScript.Arguments(j)); s.SaveToFile(WScript.Arguments(j), 2); }");
-  assert.match(String(vague.r.stopped), /step budget/);
+  // (The loop is cut short: what it wrote is not known, the files kept
+  // too, and the evaluation goes on after it as it would without the
+  // model, or the steps stop it.)
+  assert.ok(vague.r.counts.loopsCut > 0 || /step budget/.test(String(vague.r.stopped)), String(vague.r.stopped));
   // A ProgID with a long tail of versions.
   run("var o = new ActiveXObject('WScript.Shell' + new Array(20000).join('.0')); o.Run('x');");
   assert.ok(Date.now() - t0 < 4000, String(Date.now() - t0));
@@ -1172,6 +1175,11 @@ const LOSS_SHAPES = [
   // (A handler the host calls: what it writes is not kept, `hostCalls`.)
   ['a flag an asynchronous request\'s handler sets, after a wait', 'var done = false; var x = new ActiveXObject("MSXML2.XMLHTTP"); x.open("GET", "http://a.example.invalid/", true); x.onreadystatechange = function () { done = true; }; x.send(); WScript.Sleep(100);\nif (!done) ' + MARK_CODES],
   ['a flag a synchronous request\'s handler sets', 'var done = false; var x = new ActiveXObject("MSXML2.XMLHTTP"); x.onreadystatechange = function () { done = true; }; x.open("GET", "http://a.example.invalid/", false); x.send();\nif (!done) ' + MARK_CODES],
+  ['a flag a handler sets, polled in a loop with a wait', 'var x = new ActiveXObject("MSXML2.XMLHTTP"); var done = null; x.onreadystatechange = function () { if (x.readyState == 4) done = "y"; }; x.open("GET", "http://a.example.invalid/x", true); x.send();\nwhile (done === null) WScript.Sleep(100);\nvar n = done.length;\n' + MARK_CODES],
+  // (A stream never opened: as without the model, it holds what is
+  // written to it.)
+  ['a stream written and read without Open', 'var d = new ActiveXObject("Msxml2.DOMDocument"); var e = d.createElement("t"); e.dataType = "bin.base64"; e.text = "' + B64(MARK) + '";\n'
+    + 'var s = new ActiveXObject("ADODB.Stream"); s.Type = 1; s.Write(e.nodeTypedValue); s.Position = 0; s.Type = 2; s.Charset = "us-ascii"; eval(s.ReadText());'],
   // (A host call that may throw, as one the model does not have may: its
   // `catch` runs.)
   ['the catch of a request opened', 'var x = new ActiveXObject("MSXML2.XMLHTTP"); try { x.open("GET", "http://a.example.invalid/", false); } catch (e) { ' + MARK_CODES + ' }'],
