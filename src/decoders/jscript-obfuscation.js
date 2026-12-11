@@ -5854,7 +5854,9 @@ const JsEval = (() => {
         case 'flush': case 'cancel': return undefined;
         case 'seteos': {
           if (pos === END) return undefined;
-          if (typeof pos !== 'number') { if (!known) this.hs(o, H_BUF, { st: true, o: W.maybe(buf.o) }); return undefined; }
+          // (Ended at a place not known: a part of what it held, as far
+          // as that place, not known.)
+          if (typeof pos !== 'number') { this.hs(o, H_BUF, { st: true, o: known ? null : W.maybe(W.derive(buf.o)) }); return undefined; }
           if (known) { if (pos < buf.b.length) { this.hs(o, H_BUF, { st: true, b: buf.b.slice(0, pos) }); this.b.work(pos); } return undefined; }
           // (Ended at its start: empty; further on, a part of it.)
           this.hs(o, H_BUF, pos === 0 ? { st: true, b: new Uint8Array(0) } : { st: true, o: W.derive(buf.o) });
