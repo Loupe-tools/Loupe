@@ -60,6 +60,7 @@ const JsEval = (() => {
     if (v.str) u.str = true;
     if (v.num) u.num = true;
     if (v.arr) u.arr = true;
+    if (v.comObj) u.comObj = true;
     // (A lost object written back is still that object: what is put in
     // it goes to it, `Vm.intoLost`.)
     if (v.was) u.of = v.of || v;
@@ -4316,7 +4317,7 @@ const JsEval = (() => {
       // (A COM object called: its default member.)
       if (isT(f, 'host') && f.com) {
         const r = this.comInvoke(f, args, node);
-        if (isUnk(r) && !this.modelled) this.miss(node);
+        if (isUnk(r) && !this.modelled) { this.miss(node); this.world.outside(); }
         this.modelled = false;
         if (args.held) this.b.release(args.held);
         return r;
@@ -4365,6 +4366,14 @@ const JsEval = (() => {
       }
       if (isUnk(o) || unkKey(k)) {
         this.miss(node);
+        // (A method of what a COM call not followed gave: as that call.)
+        if (isUnk(o) && o.comObj) {
+          this.world.outside();
+          this.unfollowedCall(args);
+          const u = this.computed(node, this.oOfAll(args, o));
+          if (!Object.isFrozen(u)) u.comObj = true;
+          return u;
+        }
         // (An array's own method on one whose items are not known changes
         // that array only, unless it is handed a function.)
         // (What an array's method puts in a lost array: `intoLost`. On one
@@ -4444,6 +4453,10 @@ const JsEval = (() => {
         // it is one that cannot, `COM_SAFE`.)
         if (isUnk(r) && !this.modelled) this.miss(node, 'host:' + o.name.slice(0, 48) + '.' + key.slice(0, 32));
         else if (o.com && !COM_SAFE.has(this.hostKind(o) + '.' + String(key).toLowerCase())) this.mayThrow();
+        // (A COM call the model does not follow may change the files the
+        // script wrote, and what it gives may be an object that can,
+        // `comObj`: `World.outside`.)
+        if (o.com && !this.modelled) { this.world.outside(); if (isUnk(r) && !Object.isFrozen(r)) r.comObj = true; }
         this.modelled = false;
         return r;
       }
@@ -5693,7 +5706,9 @@ const JsEval = (() => {
           const url = W.text(st.url, 'need:net').text;
           const headers = st.headers.map(([a, b]) => [W.text(a, 'need:net').text, W.text(b, 'need:net').text]);
           const n = W.need('net', method + ' ' + url, { request: { method, url, headers, body: body ? W.text(body, 'need:net').text : null } });
-          if (n) ns.push(n);
+          // (Sent again, the same request: a check on one answer is not
+          // a check on the other, `World.guardOf`.)
+          if (n) { ns.push(n); n.need.sent = (n.need.sent || 0) + 1; }
           const ei = W.effect('net', name + '.send', [st.method, st.url].concat(body ? [body] : []), opt);
           // (A request built from an earlier answer: that answer is used
           // by it, the chain's next step.)

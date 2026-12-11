@@ -1186,7 +1186,8 @@ const ScriptEval = (() => {
 
   // File text shown in a sentence: control characters escaped, cut.
   function shown(s, max) {
-    let t = String(s).replace(/[\x00-\x1f\x7f]/g, (c) => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+    // (Parts not known next to each other: one `…`.)
+    let t = String(s).replace(/[\x00-\x1f\x7f]/g, (c) => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0')).replace(/\u2026{2,}/g, UNKNOWN_TEXT);
     if (t.length > max) t = t.slice(0, max) + UNKNOWN_TEXT;
     return t;
   }
@@ -1251,8 +1252,9 @@ const ScriptEval = (() => {
       // Files past FILES_MAX that hold a value from outside: where it came
       // from, for a file that is not listed (`file`).
       this.lostFiles = null;
-      // Programs the script started so far: once one has, what a file
-      // written before holds is not known for sure (`file`).
+      // Programs the script started, and calls the model does not follow,
+      // so far: once one has, what a file written before holds is not
+      // known for sure (`statesOf`, `outside`).
       this.execs = 0;
       // Where a value not known came from when that is not known (a call
       // not followed, a value the model does not have): what it is mixed
@@ -1352,7 +1354,8 @@ const ScriptEval = (() => {
       let g = '';
       for (const x of os) {
         const n = x.need;
-        if (x.kind === 'other' || !n || n.kind !== 'net' || n.unlisted || x.q === 'comp') return '?';
+        // (A request sent more than once: which answer is not known.)
+        if (x.kind === 'other' || !n || n.kind !== 'net' || n.unlisted || x.q === 'comp' || n.sent > 1) return '?';
         g = gJoin(g, x.may ? gJoin(n.id, x.g || '?') : n.id);
       }
       return g || '?';
@@ -1817,6 +1820,11 @@ const ScriptEval = (() => {
       return ei;
     }
 
+    // A call the model does not follow (a COM object's member it does
+    // not have, or one of what such a call gave) may have changed the
+    // files kept, as a program started may (`statesOf`).
+    outside() { this.execs++; }
+
     // ── What runs ──
 
     // Code run (`eval`): every origin in it reaches it as code. A command
@@ -1854,13 +1862,17 @@ const ScriptEval = (() => {
       const by = shown(this.text(prog, 'effect:exec', true).text, 64);
       const info = (as, more) => Object.assign({ as, api, when, guard, by, line }, more || {});
       // The program word: a value from outside, whole; or one in it.
+      // (`whole`: no text of the script's own in it, only what is not
+      // known, one part or several.)
       const only = prog.filter(x => x !== '');
-      const whole = only.length === 1 && typeof only[0] === 'object';
-      for (const x of this.originsIn(prog) || []) this.use(x, 'exec', ei, info(whole ? 'program' : 'line'));
+      const whole = only.length > 0 && only.every(x => typeof x === 'object');
+      // (The program, where every part of it holds that value; else in
+      // its line.)
+      for (const x of this.originsIn(prog) || []) this.use(x, 'exec', ei, info(whole && only.every(p => p.o && p.o.some(y => y.id === x.id)) ? 'program' : 'line'));
       // The file it is: what the script saved there; or one a value names
       // (`GetFile(p).ShortPath`, a `ref`).
       let f = this.file(prog);
-      if (whole && only[0].o && only[0].o.length === 1 && only[0].o[0].kind === 'ref' && only[0].o[0].raw) {
+      if (whole && only.length === 1 && only[0].o && only[0].o.length === 1 && only[0].o[0].kind === 'ref' && only[0].o[0].raw) {
         const all = this.fs.get(only[0].o[0].file);
         if (all && all.some(x => x && x.st)) f = this.statesOf(all);
       }
