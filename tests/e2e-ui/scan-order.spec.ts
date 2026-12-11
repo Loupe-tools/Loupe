@@ -391,10 +391,10 @@ test.describe('contents scan order', () => {
   // declare 4 MiB and unpack to 33 (its scan's reads charge about 32 MiB
   // each to the archive budget its listing holds, taken at the end of its
   // analysis): 230 MiB, which the first file's scan budget has no room
-  // for beside its own. Its load resets the page's one archive budget in
-  // place, the one the first file's listing reads through; it leaves room
-  // there for the first file's own files (about 2 MiB), so what the first
-  // file ends with says what this change does, not what that sharing does.
+  // for beside its own. Its load gets budgets of its own, apart from the
+  // ones the first file's listing reads through (each load's are new
+  // objects), so what the first file ends with says what the scan's loans
+  // do.
   const readZip = () => {
     const blanks = (head: Buffer) => Buffer.concat([head, Buffer.alloc(30 << 20, 0x20)]);
     return zip([
@@ -734,6 +734,10 @@ test.describe('contents scan order', () => {
       }, { how, files });
       await open(page, 'P.zip', first);
       await page.waitForFunction(() => (window as any).__fired, null, { timeout: 60_000 });
+      // The read notes whether it saw the load once it has: a drill-down's
+      // load starts a few turns after its click (`openInnerFile`), so the
+      // page can look idle in between.
+      await page.waitForFunction(() => (window as any).__loadSeen !== undefined, null, { timeout: 60_000 });
       await shown(page);
       expect(await page.evaluate(() => (window as any).__loadSeen)).toBe(true);
       if (how === 'drill') {

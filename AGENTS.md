@@ -333,7 +333,9 @@ file). Async analyzers await all work before returning. Details:
   uses a name the bundle does not define.
 - `PARSER_LIMITS` is the safety envelope (raising it needs `SECURITY.md`);
   `RENDER_LIMITS` only caps display.
-- Archive budget: 50k entries / 256 MiB, reset only at top-level `_handleFiles`.
+- Archive budget: 50k entries / 256 MiB, and the decode budget: new objects
+  for each top-level load, never reset in place; drill-downs share them, and
+  a hidden workspace view keeps its own (`_loadBudgetsHold`, app-core.js).
 
 ---
 

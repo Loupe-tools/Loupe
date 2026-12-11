@@ -29,6 +29,9 @@
 // (`_timelineMergeStale` in timeline-router.js) and run when it returns.
 // ════════════════════════════════════════════════════════════════════════════
 
+// The loads pending on each workspace entry (`_workspaceLoadStart`).
+const WORKSPACE_LOADS = new WeakMap();
+
 extendApp({
 
   // Returns true when the load was satisfied by showing an existing entry.
@@ -76,6 +79,22 @@ extendApp({
     this._resetNavStack();
     this._addWorkspaceEntry(file);
     return false;
+  },
+
+  // A load shows the entry on screen (the one it added, or the one it
+  // drills into): the entry counts it as pending until the function
+  // returned is called (`_loadFile`, once it settles). Null when it shows
+  // no entry (a "Dropped files" list).
+  _workspaceLoadStart() {
+    const e = this._workspaceViewClosed ? null : LoupeWorkspace.active(this.workspace);
+    if (!e) return null;
+    WORKSPACE_LOADS.set(e, (WORKSPACE_LOADS.get(e) || 0) + 1);
+    let open = true;
+    return () => {
+      if (!open) return;
+      open = false;
+      WORKSPACE_LOADS.set(e, Math.max(0, (WORKSPACE_LOADS.get(e) || 0) - 1));
+    };
   },
 
   _addWorkspaceEntry(file, kind, rootDepth) {
@@ -214,17 +233,20 @@ extendApp({
 
   // Snapshot the shown view into its entry and take it off screen.
   // Afterwards nothing is shown, so a second call is a no-op even if
-  // the load that follows fails.
+  // the load that follows fails. Each snapshot keeps the budgets of the
+  // entry's load (`budgets`), which its listings read through; showing it
+  // again puts them back on the App ("The load's budgets", app-core.js).
   _stashShownEntry() {
     if (this._workspaceViewClosed) return;
     const ws = this.workspace;
     const e = LoupeWorkspace.active(ws);
     if (!e) return;
     this._workspaceViewClosed = true;
+    const budgets = this._loadBudgets();
     // A scratchpad keeps its session on the entry; nothing else to save.
     if (this._scratchCurrent) {
       this._scratchHide();
-      LoupeWorkspace.stash(ws, e, { kind: 'scratchpad', navStack: [] });
+      LoupeWorkspace.stash(ws, e, { kind: 'scratchpad', navStack: [], budgets });
       this._renderWorkspaceBar();
       return;
     }
@@ -251,7 +273,7 @@ extendApp({
       // still the parent, so its kind and file stay.
       const navStack = this._navStack.slice();
       if (navStack.length <= (e.rootDepth || 0) && sources.length) this._setEntrySources(e, sources);
-      const snap = { kind: 'timeline', sources: sources.map(s => ({ file: s.file, enabled: s.enabled })), navStack };
+      const snap = { kind: 'timeline', sources: sources.map(s => ({ file: s.file, enabled: s.enabled })), navStack, budgets };
       const view = this._timelineCurrent;
       if (view && this._canKeepTimelineLive(view, sources)) {
         snap.live = view;
@@ -270,10 +292,23 @@ extendApp({
       e.kind = 'file';
       e.sources = null;
     }
+    // A load of the entry still pending (a newer load came before it
+    // settled): what is on screen is not its view yet, and its readers may
+    // still take the budgets of the load that hides it. Not kept: shown
+    // again, the entry is loaded again, on budgets of its own.
+    if ((WORKSPACE_LOADS.get(e) || 0) > 0) {
+      LoupeWorkspace.dropView(ws, e);
+      // Its frames go with it, as a dropped snapshot's do (a Timeline kept
+      // under a file opened from it).
+      this._disposeWorkspaceView({ navStack: Array.isArray(this._navStack) ? this._navStack.slice() : [] });
+      this._renderWorkspaceBar();
+      return;
+    }
     LoupeWorkspace.stash(ws, e, {
       kind: 'analyser',
       navStack: Array.isArray(this._navStack) ? this._navStack.slice() : [],
       frame: this._captureNavFrame(e.name),
+      budgets,
     });
   },
 
@@ -389,17 +424,23 @@ extendApp({
     LoupeWorkspace.activate(ws, id);
     const view = e.view;
     e.view = null;
+    // A kept view comes back with its load's budgets; an entry without one
+    // is loaded again, a top-level load with new ones.
+    const budgets = (view && view.budgets) || null;
     if (view && view.kind === 'analyser') {
       this._navStack = view.navStack || [];
+      if (budgets) this._loadBudgetsHold(budgets);
       this._restoreNavFrame(view.frame);
       this._renderWorkspaceBar();
       return;
     }
     // A scratchpad, or a file opened from one whose view was dropped.
-    if (e.kind === 'scratchpad') { this._scratchSwitchTo(e); return; }
+    if (e.kind === 'scratchpad') { this._scratchSwitchTo(e, budgets); return; }
     if (view && view.live) {
-      if (view.navStack && view.navStack.length) this._navStack = view.navStack;
-      else this._resetNavStack();
+      if (view.navStack && view.navStack.length) {
+        this._navStack = view.navStack;
+        if (budgets) this._loadBudgetsHold(budgets);
+      } else this._resetNavStack(budgets);
       this._showLiveTimeline(view);
       return;
     }
@@ -411,7 +452,10 @@ extendApp({
     this._timelineReplay = (sources.length > 1 || sources[0].enabled === false)
       ? { first: sources[0], extra: sources.slice(1) } : null;
     if (view && view.navStack && view.navStack.length) {
+      // Its parents' frames are kept: the Timeline opens in them as a
+      // drill-down, on their budgets.
       this._navStack = view.navStack;
+      if (budgets) this._loadBudgetsHold(budgets);
       this._loadFile(sources[0].file, null, { drill: true });
       return;
     }

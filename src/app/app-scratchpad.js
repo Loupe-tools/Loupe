@@ -253,10 +253,11 @@ extendApp({
     return [el.selectionStart, el.selectionEnd, el.selectionDirection];
   },
 
-  // The shown workspace entry is a scratchpad: show it.
-  _scratchSwitchTo(entry) {
+  // The shown workspace entry is a scratchpad: show it, with the budgets
+  // its kept view had (`budgets`), which a result opened from it shares.
+  _scratchSwitchTo(entry, budgets) {
     if (!entry.scratch) entry.scratch = this._scratchSession(null, null, null);
-    this._resetNavStack();
+    this._resetNavStack(budgets || null);
     this._scratchEnter(entry.scratch);
     this._renderWorkspaceBar();
   },

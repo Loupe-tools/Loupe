@@ -68,8 +68,8 @@
 // of output: how the input is cut (one-byte chunks or blocks) does not
 // change them.
 //
-// The per-load budget is `App._decodeBudget` (reset where `_archiveBudget`
-// is: top-level loads only; one per contents scan). DECODE_LOAD_BYTES of
+// The per-load budget is `App._decodeBudget` (a new one where
+// `_archiveBudget` is: each top-level load; one per contents scan). DECODE_LOAD_BYTES of
 // decoded output per load, kept or skipped through. A caller that must not
 // spend what other files in the load need gives its decode a budget of its
 // own with the load's as parent (`new CodecBudget(cap, { parent })`): it

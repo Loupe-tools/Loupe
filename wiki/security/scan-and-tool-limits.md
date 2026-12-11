@@ -18,7 +18,7 @@ These bound one contents scan, containers inside containers included.
 | `INNER_MAX_FILE_BYTES` | 32 MiB | One file: a larger one is not analysed here |
 | `INNER_MAX_BYTES` | 192 MiB | All the files together |
 | `INNER_MAX_DEPTH` | 3 | Levels of containers inside containers |
-| `INNER_TIME_MS` | 90 s | The whole scan |
+| `INNER_TIME_MS` | 90 s | The whole scan: its own work, not the time it waits for a file that is loading |
 | `INNER_FILE_MS` | 30 s | One file: its analysis is stopped and the scan goes on |
 | `INNER_TEXT_BYTES` | 2 MiB | Text of one file inside given to the indicator and decoder passes: its row says when the rest was not searched |
 | `INNER_OVER_CAP_MS` | 2 s | Reading the ZIP entries whose header declares more than the per-file limit, all of them in one scan |
