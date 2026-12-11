@@ -36,9 +36,12 @@
 //            Loupe read the same way: the setup data (its id, its
 //            encryption header, its two blocks, as far as their streams
 //            go), the Setup program's block, each chunk a listed file is
-//            read from (its magic and its compressed bytes). A list cut by
-//            a cap claims nothing. The program's listing takes them out
-//            all together or not at all (src/exe-contents.js, `fits`).
+//            read from (its magic and its compressed bytes). A read that
+//            does not pass on everything it read claims nothing: its
+//            files, its entries of any kind, its setup data's pieces, its
+//            Pascal script or its listing as a file inside cut by a cap, a
+//            clock or damage. The program's listing takes them out all
+//            together or not at all (src/exe-contents.js, `fits`).
 //
 //   InnoInstaller.unpacked(info, rows) → { unpacked, why } | null
 //     What the wrapper card says.
@@ -747,6 +750,7 @@ const InnoInstaller = (() => {
     lines.add('', true);
     lines.add('[Code]', true);
     lines.add(CODE_HEAD, true);
+    // [s, e) of the script's bytes that hold text the listing does not.
     const notListed = [];
     const stop = (why, damage) => { if (res.stops.length < 8) res.stops.push(why); if (damage) res.damaged = true; };
     const finish = () => {
@@ -773,11 +777,16 @@ const InnoInstaller = (() => {
       const base = [];
       // The text its declarations hold (type, variable and attribute names,
       // attributes' strings) is listed too, before its functions, so that
-      // only numbers and opcodes of the script are left out of the listing.
+      // only numbers and opcodes of the script are left out of the listing;
+      // what does not fit is counted as not listed.
       const decl = (prefix, at, n, wide) => {
-        if (res.full || !(n > 0)) return;
-        const t = B.start(lines.left()).s(prefix).val(b, at, n, !!wide).done();
-        if (t === null || !lines.add(t)) res.full = true;
+        if (!(n > 0)) return;
+        if (!res.full) {
+          const t = B.start(lines.left()).s(prefix).val(b, at, n, !!wide).done();
+          if (t !== null && lines.add(t)) return;
+          res.full = true;
+        }
+        notListed.push([at, at + n]);
       };
       const attrs = () => {
         const n = rd32();
@@ -886,14 +895,21 @@ const InnoInstaller = (() => {
     delete res.base;
     const main = res.main;
     // A procedure's name as the listing writes it, from the script's bytes.
+    // A DLL import: its name in the script (when it has one), then the
+    // function and its DLL, each a value of its own ("NAME" = "Function"
+    // from "lib.dll"): nothing joins them into a form another reading of
+    // the text takes for something else (an e-mail address, a URL's end).
     const label = (pr, i) => {
-      if (pr.ext && pr.dll) { B.c(0x22); B.raw(b, pr.fn[0], pr.fn[1], false); B.c(0x40); B.raw(b, pr.dll[0], pr.dll[1], false); return B.c(0x22); }
+      if (pr.ext && pr.dll) {
+        if (pr.name && pr.name[1]) B.val(b, pr.name[0], pr.name[1], false).s(' = ');
+        return B.val(b, pr.fn[0], pr.fn[1], false).s(' from ').val(b, pr.dll[0], pr.dll[1], false);
+      }
       if (pr.name && pr.name[1]) return B.val(b, pr.name[0], pr.name[1], false);
       return B.vstr(pr.ext ? 'external ' + i : i === main ? 'main' : 'proc_' + i);
     };
     // The same for the facts and the rows: cut, with its length.
     const labelText = (pr, i, max) => {
-      if (pr.ext && pr.dll) return cutText(b, pr.fn, false, max) + '@' + cutText(b, pr.dll, false, max);
+      if (pr.ext && pr.dll) return (pr.name && pr.name[1] ? cutText(b, pr.name, false, max) + ' = ' : '') + cutText(b, pr.fn, false, max) + ' from ' + cutText(b, pr.dll, false, max);
       if (pr.name && pr.name[1]) return cutText(b, pr.name, false, max);
       return pr.ext ? 'external ' + i : i === main ? 'main' : 'proc_' + i;
     };
@@ -932,6 +948,7 @@ const InnoInstaller = (() => {
         if (pr.rest) B.s(' declared ').val(b, pr.rest[0], pr.rest[1], false);
         B.s(';');
         line();
+        pr.listed = true;
       }
       for (let i = 0; i < procs.length; i++) {
         const pr = procs[i];
@@ -944,6 +961,7 @@ const InnoInstaller = (() => {
         if (pr.rest) B.s(' declared ').val(b, pr.rest[0], pr.rest[1], false);
         B.s('; // ' + fmt(pr.len) + ' bytes of code at byte ' + fmt(pr.at) + ' of the script');
         line();
+        pr.listed = true;
         // A string constant: its line, whole; for the facts, once, cut.
         const str = (at, n, wide) => {
           res.nStrings++;
@@ -1012,6 +1030,12 @@ const InnoInstaller = (() => {
       if (cur >= 0 && !procs[cur].stopped) { notListed.push([insn, end]); fns++; }
       for (let k = cur + 1; k < procs.length; k++) if (!procs[k].ext) { notListed.push([procs[k].at, procs[k].at + procs[k].len]); fns++; }
       res.notListed.functions += fns;
+      // The names and declarations of the imports and functions whose
+      // line was not written.
+      for (const pr of procs) {
+        if (pr.listed) continue;
+        for (const r of [pr.name, pr.dll, pr.fn, pr.rest]) if (r && r[1] > 0) notListed.push([r[0], r[0] + r[1]]);
+      }
       const why = e === LATE ? 'the script walks of this load had their ' + fmt(lim('INNO_SCRIPT_MS', 2000)) + ' ms'
         : 'its listing reached the ' + fmt(chars) + ' characters Loupe keeps of a script';
       stop(why, false);
@@ -1690,12 +1714,15 @@ const InnoInstaller = (() => {
     const model = { exe: null, locs: locs ? locs.locs : new Map(), nLocs: locs ? locs.n : 0, chunks: new Map(), data: d1, blobs: [] };
     const pay = new Payload(bytes, model, c);
     out.pay = pay;
-    // What the members are, in order (their paths made unique together,
-    // the program's and the listing's first): the Setup program, the DLLs
+    // What the members are (their paths made unique together, the
+    // program's and the listing's first): the Setup program, the DLLs
     // Setup loads, the setup data's texts, messages and images, the
-    // compiled script when its listing is not whole, the files.
+    // compiled script when its listing is not whole, the files. Listed in
+    // the order the contents scan reads them: the program, the DLLs, the
+    // compiled script, the files, then the texts, messages and images
+    // (`late`), which never push out what the installer installs.
     const list = [];
-    const add = (path, size, read, set) => list.push({ path, size, read, set });
+    const add = (path, size, read, set, late) => list.push({ path, size, read, set, late: !!late });
 
     // The Setup program the loader unpacks and runs.
     if (t.offExe > 0 && t.sizeExe > 0) {
@@ -1708,14 +1735,14 @@ const InnoInstaller = (() => {
     // What the setup data carries that is a file of its own: the DLLs
     // Setup writes and loads, the texts it shows, each language's
     // messages, the wizard images. Each is read from the decoded block.
-    const blobFile = (at, n, path, what, inno) => {
+    const blobFile = (at, n, path, what, inno, late) => {
       const k = model.blobs.length;
       model.blobs.push({ at, n });
-      add(path, n, (p) => pay.read({ kind: 'blob', index: k, key: 'blob:' + k }, p), (e) => { e.inno = inno; });
+      add(path, n, (p) => pay.read({ kind: 'blob', index: k, key: 'blob:' + k }, p), (e) => { e.inno = inno; }, late);
       if (info.data.length < FACT_ROWS || inno === 'dll') (inno === 'dll' ? info.dlls : info.data).push({ path, size: n, what });
     };
     for (const dll of setup.dlls) blobFile(dll.at, dll.n, '{tmp}/' + dll.name.replace(/\\/g, '/'), dll.what, 'dll');
-    for (const x of setup.blobs) blobFile(x.at, x.n, x.name + '.' + extOf(d1, x.at, x.n, x.kind), x.what, 'data');
+    for (const x of setup.blobs) blobFile(x.at, x.n, x.name + '.' + extOf(d1, x.at, x.n, x.kind), x.what, 'data', true);
     if (setup.blobsMore) {
       info.stops.push(fmt(setup.blobsMore) + ' more texts, messages or images of its setup data (' + fmt(setup.blobsMoreBytes) + ' bytes) are not files inside it');
       out.incomplete.push({ what: 'the Inno Setup installer\'s setup data is listed only in part', why: fmt(setup.blobsMore) + ' more texts, messages or images (' + fmt(setup.blobsMoreBytes) + ' bytes) are past the ' + fmt(BLOB_FILES) + ' Loupe lists as files inside it; they were not analysed', severity: 'info' });
@@ -1752,7 +1779,15 @@ const InnoInstaller = (() => {
     // order its data lies, read as its own location says.
     info.files = setup.kinds.files ? setup.kinds.files.n : 0;
     const filesLost = S.files ? S.files.lost : 0;
-    const partial = filesCut || filesLost > 0;
+    // Its files listed only in part: the chunks' bytes no file names are
+    // then not known from the locations.
+    const filesPart = filesCut || filesLost > 0;
+    // A read that does not pass on everything it read claims nothing (the
+    // program's listing then keeps the payload as it is): its files, its
+    // entries of any kind, the pieces of its setup data, its Pascal script
+    // (its walk stopped, or not read) and its listing as a file inside
+    // (below) each listed whole, or the read is partial.
+    let partial = filesPart || lost.length > 0 || setup.blobsMore > 0 || (!!code && !(code.ok && !code.stops.length));
     if (filesCut) {
       info.stops.push(fmt(info.files) + ' [Files] entries; the first ' + fmt(fileRows.length) + ' with data in it are listed (the ' + fmt(maxEntries) + ' files an archive lists)');
       out.incomplete.push({ what: 'the Inno Setup installer\'s files are listed only in part', why: info.stops[info.stops.length - 1] + '; the payload stays listed as it is', severity: 'info' });
@@ -1807,14 +1842,15 @@ const InnoInstaller = (() => {
     // Decoded bytes of a chunk no file names (before its first file,
     // between two): known from the locations, said before anything is
     // decoded. What follows its last file is said when its end is read.
-    if (!partial) {
+    if (!filesPart) {
       let gapBytes = 0, places = 0, first = null;
       for (const ch of model.chunks.values()) {
         if (!ch.ok || ch.encrypted) continue;
         const gaps = complement(ch.spans, ch.last);
         for (const g of gaps) { gapBytes += g[1] - g[0]; places++; if (!first) first = 'bytes ' + fmt(g[0]) + ' to ' + fmt(g[1]) + ' of what the chunk at byte ' + fmt(ch.at) + ' decodes to'; }
       }
-      if (gapBytes) out.incomplete.push({ what: 'the Inno Setup installer\'s chunks hold bytes no file names: Loupe did not analyse them', why: fmt(gapBytes) + ' decoded bytes in ' + fmt(places) + ' place' + (places === 1 ? '' : 's') + ' lie before or between the files of their chunk (the first: ' + first + ')', severity: 'medium' });
+      // Said as the locations say it: nothing has been decoded yet.
+      if (gapBytes) out.incomplete.push({ what: 'the Inno Setup installer\'s file locations leave bytes of their chunks that no file names: Loupe did not analyse them', why: 'its file locations place the files of their chunk so that ' + fmt(gapBytes) + ' bytes in ' + fmt(places) + ' place' + (places === 1 ? '' : 's') + ' lie before or between them (the first: ' + first + ', by its locations); this is what the locations say: nothing was decoded for it', severity: 'medium' });
     }
     for (const ch of model.chunks.values()) delete ch.spans;
     const fileAdds = [];
@@ -1836,13 +1872,15 @@ const InnoInstaller = (() => {
     if (blobBytes <= d1.length / 2) { for (const x of model.blobs) x.bytes = d1.slice(x.at, x.at + x.n); model.data = null; }
     // The members, their paths unique together.
     const names = InnerFiles.uniquePaths(['[Inno Setup script].iss'].concat(list.map(x => x.path), fileAdds.map(x => x[0]))).slice(1);
-    list.forEach((x, k) => {
+    const pieces = (late) => list.forEach((x, k) => {
+      if (x.late !== late) return;
       const path = names[k];
       const e = InnerFiles.entry(path, x.size, () => x.read(path));
       e.owner = pay;
       if (x.set) x.set(e);
       out.members.push(e);
     });
+    pieces(false);
     fileAdds.forEach((x, k) => {
       const path = names[list.length + k];
       let e;
@@ -1852,6 +1890,7 @@ const InnoInstaller = (() => {
       e.inno = 'file';
       out.members.push(e);
     });
+    pieces(true);
     // Claims: each chunk a listed, readable file is read from.
     if (!partial) for (const ch of model.chunks.values()) if (ch.ok && !ch.encrypted) claim(ch.at, ch.at + 4 + ch.csize, 'the Inno Setup installer\'s chunks');
     info.listed = out.members.length;
@@ -1871,6 +1910,7 @@ const InnoInstaller = (() => {
     parts.length = 0;
     info.scriptChars = listing.length;
     out.script = scriptFile(listing, info, pay, out);
+    if (info.scriptFile) partial = true;
     if (partial) out.claims.length = 0;
     info.unread = unreadIn(out.claims, Math.min(o0, t.off1 > 0 ? t.off1 : o0), Math.min(bytes.length, t.total > 0 ? t.total : bytes.length));
     return out;

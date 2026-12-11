@@ -43,7 +43,8 @@
 //            its stream's end when its file is read; a solid stream's
 //            items as its decoder passes them, and its end when its last
 //            file is read (as the 7z reader reads a folder's). A file list
-//            cut by a cap or the clock claims nothing.
+//            cut by a cap or the clock claims nothing, nor does a listing
+//            cut for the contents scan (INNER_TEXT_BYTES).
 //            The listing takes the claims out all together or not at all
 //            (src/exe-contents.js, `fits`).
 //
@@ -1827,6 +1828,9 @@ const NsisInstaller = (() => {
           out.incomplete.push({ what: SAID.unread[0], why: 'its solid stream (' + fmt(info.noFileStream) + ' bytes packed) holds data after its header that no file it lists is read from: not decoded, left to the program\'s listing', severity: SAID.unread[1] });
         }
       }
+      // Its listing as a file inside cut for the contents scan: the read
+      // does not pass on everything it read, and claims nothing.
+      if (fileCut) out.claims.length = 0;
       info.unread = unreadIn(out.claims, fh, Math.min(bytes.length, fh + total));
       let last = -1;
       for (const o of named) if (o > last) last = o;

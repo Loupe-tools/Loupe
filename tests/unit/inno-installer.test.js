@@ -140,8 +140,8 @@ test('every layout: the files under their destinations, byte for byte; the Setup
       const text = got[0].bytes.toString('utf8');
       assert.match(text, /\[Run\]\nFilename: "\{tmp\}\\c\.dat"; Parameters: "\/quiet ""x"""; ShowCmd: hidden; Flags: shellexec; Check: "IsAdmin"/, label);
       assert.match(text, /\[Registry\]\nRoot: HKCU; Subkey: "Software\\Example"; ValueName: "Path"; ValueData: "\{app\}"; ValueType: string/, label);
-      assert.match(text, /external "URLDownloadToFileW@urlmon\.dll" stdcall delayload;/, label);
-      assert.match(text, /function "INITIALIZESETUP" \(exported\)[^\n]*\n {2}"https:\/\/example\.invalid\/payload\.bin"\n {2}call external "URLDownloadToFileW@urlmon\.dll"\n {2}"cmd\.exe"\n {2}call external "EXEC"/, label);
+      assert.match(text, /external "URLDownloadToFileW" from "urlmon\.dll" stdcall delayload;/, label);
+      assert.match(text, /function "INITIALIZESETUP" \(exported\)[^\n]*\n {2}"https:\/\/example\.invalid\/payload\.bin"\n {2}call external "URLDownloadToFileW" from "urlmon\.dll"\n {2}"cmd\.exe"\n {2}call external "EXEC"/, label);
       assert.equal(m[0].scriptKind, 'iss');
       // No reading of the chunks' ends said anything.
       assert.deepEqual(rows(f, 'medium'), [], label);
@@ -718,10 +718,29 @@ test('decoded bytes of a chunk that no file names are said before anything is de
   s.entries.files = [{ s: { DestName: '{app}\\a.txt' }, f: { LocationEntry: 0 } }, { s: { DestName: '{app}\\b.txt' }, f: { LocationEntry: 1 } }];
   s.locations = [{ chunk: 0, sub: 50, size: 8, flags: ['ChunkCompressed'], sha: B.sha(a) }, { chunk: 0, sub: 50 + 8 + 4096, size: 8, flags: ['ChunkCompressed'], sha: B.sha(b) }];
   const f = await analyse(B.build(L, s).bytes);
-  const row = named(f, /chunks hold bytes no file names/);
+  const row = named(f, /file locations leave bytes of their chunks that no file names/);
   assert.equal(row.length, 1, JSON.stringify(rows(f)));
   assert.equal(row[0].severity, 'medium');
-  assert.match(row[0].why, /^4,146 decoded bytes in 2 places lie before or between the files of their chunk \(the first: bytes 0 to 50 /);
+  assert.match(row[0].why, /^its file locations place the files of their chunk so that 4,146 bytes in 2 places lie before or between them \(the first: bytes 0 to 50 /);
+});
+
+test('the row for bytes no file names says what the locations say, as theirs: never bytes decoded that no decoder gave', async () => {
+  // A chunk of 200 bytes, a location placing its second file at 2^50.
+  const data = RANGE(200, 31);
+  const s = spec(ID7);
+  s.chunks = [{ method: 'zlib', data }];
+  s.entries.files = [{ s: { DestName: '{app}\\a.bin' }, f: { LocationEntry: 0 } }, { s: { DestName: '{app}\\b.bin' }, f: { LocationEntry: 1 } }];
+  s.locations = [{ chunk: 0, sub: 0, size: 8, flags: ['ChunkCompressed'], sha: B.sha(data.subarray(0, 8)) },
+    { chunk: 0, sub: 2 ** 50, size: 8, flags: ['ChunkCompressed'], sha: B.sha(data.subarray(8, 16)) }];
+  const f = await analyse(B.build(L, s).bytes);
+  const row = named(f, /file locations leave bytes of their chunks that no file names/);
+  assert.equal(row.length, 1, JSON.stringify(rows(f)));
+  assert.equal(row[0].severity, 'medium');
+  assert.doesNotMatch(row[0].why, /decoded bytes/);
+  assert.match(row[0].why, /^its file locations place the files of their chunk so that 1,125,899,906,842,616 bytes in 1 place lie before or between them \(the first: bytes 8 to 1,125,899,906,842,624 of what the chunk at byte [\d,]+ decodes to, by its locations\); this is what the locations say: nothing was decoded for it$/);
+  // The file the location puts there does not come out, and says why.
+  const b = (await readAll(inno(f).filter(e => e.path === '{app}/b.bin')))[0];
+  assert.ok(b.error && b.why, JSON.stringify(b));
 });
 
 test('when the file locations were not read, nothing is said of the locations the entries name', async () => {
@@ -742,3 +761,128 @@ test('invisible and direction characters are shown by their code; [Run] writes i
   assert.equal(line, 'Filename: "a⟨U+061C⟩b⟨U+200B⟩b⟨U+200C⟩b⟨U+2060⟩b⟨U+2064⟩b⟨U+2066⟩b⟨U+2069⟩b⟨U+FEFF⟩b⟨U+00AD⟩b⟨U+180E⟩b⟨U+E0041⟩b⟨U+D800⟩c.exe"');
 });
 
+
+// ── A read that does not pass on everything it read claims nothing ────────
+// Every stop that leaves part of what the setup data holds unlisted or
+// unanalysed makes the read partial, as a lost [Files] entry does: the
+// reader's claims are dropped, the program's listing keeps the payload as
+// it is without the reader (its rating of high-entropy bytes stands), and
+// the wrapper says "partly". The rows keep their severities.
+const NOISE = RANGE(64 * 1024, 21);
+function noisy(over) {
+  const s = spec(ID7);
+  s.chunks.push({ method: 'stored', data: NOISE });
+  s.locations.push({ chunk: 2, sub: 0, size: NOISE.length, flags: [], sha: B.sha(NOISE) });
+  s.entries.files.push({ s: { DestName: '{app}\\noise.bin' }, f: { LocationEntry: 3 } });
+  if (over) over(s);
+  return s;
+}
+const overlayRated = (f) => /high-entropy overlay/i.test(JSON.stringify([f.externalRefs || [], f.riskReasons || []]));
+// What the reader's claims took out of the program's listing (exe-contents.js
+// sets it when it takes them).
+const taken = (f) => Array.from(f.exeInfo.inno.taken || []).reduce((n, r) => n + r[1] - r[0], 0);
+
+test('a read that does not pass on everything it read claims nothing: the payload stays in the program\'s listing, rated as without the reader', async () => {
+  const sound = await analyse(B.build(L, noisy()).bytes);
+  assert.equal(wrapper(sound).unpacked, 'yes', wrapper(sound).why);
+  assert.equal(sound.exeInfo.inno.unread, 0);
+  assert.ok(taken(sound) > NOISE.length);
+  assert.ok(!overlayRated(sound));
+  // A script function that runs into a byte no instruction starts with.
+  const junk = B.ifps({ procs: [{ code: Buffer.concat([B.op.push(B.op.ustr(0, 'x')), Buffer.from([0xEE]), B.op.ret()]), name: 'INITIALIZESETUP' }] });
+  // A script of 2 M one-byte instructions, for a clock already spent.
+  const long = B.ifps({ procs: [{ code: Buffer.concat([Buffer.alloc(2 * 1024 * 1024, 4), B.op.ret()]), name: 'INITIALIZESETUP' }] });
+  // Another load's script walks have had the clock.
+  const spent = () => { const d = new ctx.CodecBudget(); d.scripts = { all: 0, files: 0, inno: 1e9 }; return { _decodeBudget: d }; };
+  // [what stops, the installer, limits, budgets, its row, the row's
+  // severity, whether the noise is most of the payload (its rating then
+  // shows)].
+  const cases = [
+    ['the listing file cut for the scan', noisy((s) => { s.entries.registry = Array.from({ length: 6 }, (_, i) => ({ s: { Subkey: 'Software\\Example\\' + 'k'.repeat(1000) + i, ValueName: 'v' }, f: { RootKey: 0x80000002, Typ: 'rtString' } })); }),
+      { INNER_TEXT_BYTES: 4096 }, null, /listing is longer than the contents scan analyses/, 'info', true],
+    ['the script walk at its allowance', noisy((s) => { s.code = B.ifps({ procs: [{ code: Buffer.concat(Array.from({ length: 4 }, (_, i) => B.op.push(B.op.ustr(0, i + 'y'.repeat(2000)))).concat([B.op.ret()])), name: 'F' }] }); }),
+      { INNO_SCRIPT_CHARS: 4096 }, null, /Pascal script is listed only in part/, 'info', true],
+    ['the script walk at a byte no instruction starts with', noisy((s) => { s.code = junk; }), {}, null, /Pascal script is listed only in part/, 'medium', true],
+    ['the script walk out of the load\'s clock', noisy((s) => { s.code = long; }), {}, spent, /Pascal script is listed only in part/, 'info', false],
+    ['entries of another kind than [Files] not kept', noisy((s) => { s.entries.registry = Array.from({ length: 4 }, (_, i) => ({ s: { Subkey: 'Software\\Example', ValueName: 'v' + i, ValueData: 'd'.repeat(2048) }, f: { RootKey: 0x80000002, Typ: 'rtString' } })); }),
+      { INNO_ENTRY_CHARS: 4096 }, null, /entries are listed only in part/, 'info', true],
+    ['texts, messages and images past the pieces listed', noisy((s) => { s.entries.languages = Array.from({ length: 1030 }, (_, i) => ({ s: { Name: 'l' + i }, a: { LicenseText: Buffer.from('L') } })); }),
+      {}, null, /setup data is listed only in part/, 'info', false],
+  ];
+  for (const [label, s, lim, budgets, re, sev, rated] of cases) {
+    const f = await withLimits(lim, () => analyse(B.build(L, s).bytes, budgets ? budgets() : undefined));
+    const row = named(f, re);
+    assert.equal(row.length, 1, label + ': ' + JSON.stringify(rows(f)));
+    assert.equal(row[0].severity, sev, label);
+    assert.equal(wrapper(f).unpacked, 'partly', label + ': ' + wrapper(f).why);
+    assert.ok(f.exeInfo.inno.unread > NOISE.length, label + ': ' + f.exeInfo.inno.unread);
+    assert.equal(taken(f), 0, label + ': nothing taken out of the program\'s listing');
+    if (rated) assert.ok(overlayRated(f), label + ': the payload is rated as the program\'s listing rates it (entropy ' + f.metadata['Overlay Entropy'] + ')');
+    // Its files are listed and read all the same.
+    const n = (await readAll(inno(f).filter(e => e.path === '{app}/noise.bin')))[0];
+    assert.equal(sha(n.bytes), sha(NOISE), label);
+  }
+});
+
+// ── Every name and string of the script is in the listing, in no form a
+// sweep reads as something else ───────────────────────────────────────────
+test('an import\'s name in the script is listed beside its declaration; its function and DLL are two values, never joined by "@"', async () => {
+  const url = 'https://example.invalid/hidden-in-the-import-name/payload.ps1';
+  const code = B.ifps({ procs: [
+    { ext: true, name: url, decl: Buffer.from('dll:user32.dll\0MessageBoxW\0\x03\x00\x00', 'latin1') },
+    { ext: true, name: '', decl: Buffer.from('dll:kernel32.dll\0CloseHandle\0\x03\x00\x00', 'latin1') },
+    { code: Buffer.concat([B.op.call(0), B.op.call(1), B.op.ret()]), name: 'INITIALIZESETUP' },
+  ] });
+  const f = await analyse(B.build(L, spec(ID7, { over: { code } })).bytes);
+  const text = await listingOf(f);
+  assert.match(text, /\nexternal "https:\/\/example\.invalid\/hidden-in-the-import-name\/payload\.ps1" = "MessageBoxW" from "user32\.dll" stdcall;\n/);
+  assert.match(text, /\nexternal "CloseHandle" from "kernel32\.dll" stdcall;\n/);
+  assert.match(text, /\n {2}call external "https:\/\/example\.invalid\/hidden-in-the-import-name\/payload\.ps1" = "MessageBoxW" from "user32\.dll"\n {2}call external "CloseHandle" from "kernel32\.dll"\n/);
+  // Of the listing's own words, nothing reads as an e-mail address.
+  assert.doesNotMatch(text, /[\w.]@[\w-]+\.dll/i);
+  assert.equal(wrapper(f).unpacked, 'yes', wrapper(f).why);
+  const imp = ReportFacts.collect(f).groups.find(x => x.key === 'inno.imports');
+  assert.deepEqual(Array.from(imp.rows, r => Array.from(r)), [['MessageBoxW', 'user32.dll'], ['CloseHandle', 'kernel32.dll']]);
+});
+
+test('a name or string of the script past the walk\'s allowance is counted as not listed: imports, declarations and functions alike', () => {
+  const name = 'N'.repeat(200);
+  const code = B.ifps({
+    types: [{ t: 28, export: 'T'.repeat(3000) }],
+    procs: [
+      { ext: true, name, decl: Buffer.from('dll:' + 'd'.repeat(200) + '.dll\0' + 'F'.repeat(200) + '\0\x03\x00\x00', 'latin1') },
+      { code: B.op.ret(), name: 'G'.repeat(200), decl: 'z'.repeat(100) },
+    ],
+  });
+  // The allowance: the listing's head, and not the exported type's name.
+  const r = InnoInstaller.ifps(code, { deadline: Date.now() + 5000, chars: 1024 });
+  assert.equal(r.full, true);
+  assert.equal(r.ok, true);
+  const text = r.text();
+  for (const s of ['T'.repeat(3000), name, 'F'.repeat(200), 'G'.repeat(200), 'z'.repeat(100)]) assert.ok(!text.includes(s), s.slice(0, 4));
+  // Every one of them counted: the type's name, the import's name, DLL and
+  // function, the function's name and declaration, its code.
+  assert.ok(r.notListed.bytes >= 3000 + 200 + 204 + 200 + 200 + 100 + 1, String(r.notListed.bytes));
+  // An allowance that holds the declarations but not the import's line.
+  const r2 = InnoInstaller.ifps(code, { deadline: Date.now() + 5000, chars: 3600 });
+  assert.ok(r2.text().includes('T'.repeat(3000)));
+  assert.ok(!r2.text().includes(name));
+  assert.ok(r2.notListed.bytes >= 200 + 204 + 200 + 200 + 100 + 1, String(r2.notListed.bytes));
+});
+
+// ── What the setup data carries comes after the installer's files ─────────
+test('the setup data\'s texts, messages and images come after the installer\'s own files in the order the scan reads them', async () => {
+  const s = spec(ID7);
+  s.images = [Array.from({ length: 40 }, (_, i) => Buffer.from([i])), [], [], [], [], []];
+  s.header.ansi = { LicenseText: Buffer.from('a licence') };
+  const f = await analyse(B.build(L, s).bytes);
+  const paths = Array.from(inno(f), e => e.path);
+  const at = (p) => paths.indexOf(p);
+  assert.deepEqual(paths.slice(0, 6), ['[Inno Setup script].iss', '[Inno Setup program].exe', '{tmp}/_isetup/_iszlib.dll', '{app}/a.txt', '{app}/bin/b.exe', '{tmp}/c.dat']);
+  assert.ok(at('[Inno Setup licence].txt') > at('{tmp}/c.dat'));
+  assert.ok(at('[Inno Setup wizard image 40].bin') > at('{tmp}/c.dat'));
+  assert.equal(paths.length, 6 + 1 + 40);
+  // The scan reads them in this order: one rank for all, the list's order
+  // within it.
+  assert.equal(new Set(inno(f).filter(e => !e.innoScript).map(e => e.rank)).size, 1);
+});

@@ -1063,13 +1063,20 @@ test('NSIS: the listing as a file inside is as long as the contents scan analyse
     assert.ok(row, JSON.stringify(plain(f.incomplete)));
     assert.equal(row.severity, 'info');
     assert.notEqual(wrapper(f).unpacked, 'yes');
+    // A read that does not pass on everything it read claims nothing: the
+    // program's listing keeps the payload as it is without the reader.
+    assert.equal(n.taken, undefined);
+    assert.ok(n.unread > 0, String(n.unread));
+    assert.match(wrapper(f).why, /are not unpacked: they are left to the program's listing/);
   });
-  // Under the cap: the listing whole, nothing said.
+  // Under the cap: the listing whole, nothing said, the payload claimed.
   const g = await analyse(prog(payload('lzma-solid-ansi'), STUB.a3).bytes);
   const s = members(g).find(e => e.nsisScript);
   assert.equal(Buffer.from(await s.read()).toString('utf8'), s.text());
   assert.equal(g.exeInfo.nsis.scriptFile, null);
   assert.ok(!(g.incomplete || []).some(x => /script listing is longer/.test(x.what)));
+  assert.ok(Array.isArray(g.exeInfo.nsis.taken) && g.exeInfo.nsis.taken.length > 0);
+  assert.equal(g.exeInfo.nsis.unread, 0);
 });
 
 test('NSIS uninstaller: the stub copies its own headers, a certificate table entry included: the uninstaller rebuilt has the installer\'s bytes up to its firstheader, as they are', async () => {

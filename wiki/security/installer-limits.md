@@ -33,6 +33,7 @@ An NSIS installer keeps its script and strings in a compressed header block, and
 - A file is decoded only when the contents scan reaches it or you open it, under the decode budget, the archive budget and the scan's time limits.
 - A solid installer is one stream: it is decoded once, front to back, in the order its files lie.
 - The listing as a file inside that is cut for the contents scan is a row, at info.
+- That cut also leaves the payload listed and rated as it is, beside its files.
 
 ## Inno Setup installers
 
@@ -51,4 +52,7 @@ The setup data is decoded at once; a chunk of files, once, when a file is asked 
 - An entry or a script past its allowance is not listed, and a row says how many were left out.
 - Values are whole in the listing; the card and the facts cut a long one and give its length.
 - An installer keeps one chunk's decoder at a time.
+- A read that stops short anywhere leaves the payload listed and rated as it is, beside its files. That covers an entry, a text or image, the script, or the listing cut for the contents scan.
+- The texts, messages and images of the setup data are analysed after the files the installer installs.
+- An imported function and its DLL are written in the listing as two values, beside the name the script calls it by.
 
