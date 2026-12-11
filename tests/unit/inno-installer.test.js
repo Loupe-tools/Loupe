@@ -824,6 +824,79 @@ test('a read that does not pass on everything it read claims nothing: the payloa
   }
 });
 
+test('a listed file over the per-file cap makes the read partial: its chunk\'s end is never checked, so nothing is claimed', async () => {
+  // A file of the zlib chunk whose location declares more than the
+  // per-file cap: neither the reader nor the contents scan reads it, so
+  // its chunk is never decoded to its end.
+  const cap = ctx.PARSER_LIMITS.INNER_MAX_FILE_BYTES;
+  const withBig = (size) => noisy((s) => {
+    s.locations.push({ chunk: 0, sub: s.files.a.length + s.files.b.length, size, flags: ['ChunkCompressed'], sha: B.sha(Buffer.alloc(0)) });
+    s.entries.files.push({ s: { DestName: '{app}\\big.bin' }, f: { LocationEntry: 4 } });
+  });
+  // At the cap, the file is read (and found cut short then): the read is
+  // whole when the installer is read.
+  const at = await analyse(B.build(L, withBig(cap)).bytes);
+  assert.equal(wrapper(at).unpacked, 'yes', wrapper(at).why);
+  assert.ok(taken(at) > NOISE.length);
+  const f = await analyse(B.build(L, withBig(cap + 1)).bytes);
+  assert.equal(wrapper(f).unpacked, 'partly', wrapper(f).why);
+  assert.match(wrapper(f).why, /1 file over the 32 MiB Loupe reads of one file: its chunk is not decoded to the end, and the bytes after it are not checked/);
+  assert.equal(taken(f), 0, 'nothing taken out of the program\'s listing');
+  assert.ok(f.exeInfo.inno.unread > NOISE.length, String(f.exeInfo.inno.unread));
+  assert.ok(overlayRated(f), 'the payload is rated as the program\'s listing rates it');
+  // Its files are listed and read all the same; the big one is refused
+  // for its size.
+  const got = await readAll(inno(f).filter(e => /^\{app\}\/(noise|big)\.bin$/.test(e.path)));
+  assert.equal(sha(got.find(x => x.path === '{app}/noise.bin').bytes), sha(NOISE));
+  assert.equal(got.find(x => x.path === '{app}/big.bin').why, 'size');
+});
+
+// ── What the listing does not list of the script's declarations is counted,
+// not kept ─────────────────────────────────────────────────────────────────
+test('declarations past the walk\'s allowance are counted, not kept one by one: what the walk makes does not grow with them', () => {
+  // A compiled script of one type carrying N attributes of a one-byte name
+  // and no fields (9 bytes each), then 4 bytes no declaration covers.
+  const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v >>> 0); return b; };
+  const script = (n, tail) => {
+    const one = Buffer.concat([u32(1), Buffer.from('A'), u32(0)]);
+    const b = Buffer.alloc(28 + 1 + 4 + one.length * n);
+    Buffer.concat([u32(0x53504649), u32(23), u32(1), u32(0), u32(0), u32(0), u32(0)]).copy(b, 0);
+    b[28] = 28;
+    b.writeUInt32LE(n, 29);
+    for (let i = 0, p = 33; i < n; i++, p += one.length) one.copy(b, p);
+    return Buffer.concat([b, tail || u32(0)]);
+  };
+  // Arrays the walk fills, counted in the reader's own realm.
+  // (Its array literals' prototype: the sandbox's `Array` is the host's.)
+  const proto = Object.getPrototypeOf(require('node:vm').runInContext('[]', ctx));
+  const push = proto.push;
+  const walk = (code) => {
+    let n = 0;
+    proto.push = function () { n++; return push.apply(this, arguments); };
+    try { return { r: InnoInstaller.ifps(new Uint8Array(code), { deadline: Date.now() + 60000, chars: 1024 }), pushes: n }; } finally { proto.push = push; }
+  };
+  const small = walk(script(2000)), big = walk(script(200000));
+  for (const [w, n] of [[small, 2000], [big, 200000]]) {
+    assert.equal(w.r.ok, true);
+    assert.equal(w.r.full, true);
+    // Every name not listed, counted: one byte each, and the 4 bytes past
+    // the declarations.
+    const listed = (w.r.text().match(/\nattribute /g) || []).length;
+    assert.ok(listed > 0 && listed < 200, String(listed));
+    assert.equal(w.r.notListed.bytes, n - listed + 4);
+  }
+  assert.ok(big.pushes - small.pushes < 100, 'the walk made ' + small.pushes + ' then ' + big.pushes + ' entries');
+  // A function whose code lies over the declarations not listed: their
+  // bytes are never counted past the script's own.
+  const over = script(2000);
+  over.writeUInt32LE(1, 12);
+  const fn = Buffer.concat([Buffer.from([0]), u32(40), u32(over.length - 40 - 4)]);
+  const hostile = Buffer.concat([over.subarray(0, over.length - 4), fn, Buffer.from([9])]);
+  const h = InnoInstaller.ifps(new Uint8Array(hostile), { deadline: Date.now() + 60000, chars: 1024 });
+  assert.ok(h.notListed.bytes <= hostile.length, h.notListed.bytes + ' of ' + hostile.length);
+  assert.ok(h.notListed.bytes >= 2000 - 200, String(h.notListed.bytes));
+});
+
 // ── Every name and string of the script is in the listing, in no form a
 // sweep reads as something else ───────────────────────────────────────────
 test('an import\'s name in the script is listed beside its declaration; its function and DLL are two values, never joined by "@"', async () => {

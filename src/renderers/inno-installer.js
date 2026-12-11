@@ -750,8 +750,14 @@ const InnoInstaller = (() => {
     lines.add('', true);
     lines.add('[Code]', true);
     lines.add(CODE_HEAD, true);
-    // [s, e) of the script's bytes that hold text the listing does not.
+    // [s, e) of the script's bytes that hold text the listing does not: of
+    // its imports and functions (a few for each, and they are bounded by
+    // IFPS_ITEMS). Its declarations past the allowance, which the script
+    // can hold by the million, are counted instead (`dl`): their bytes and
+    // the one span they lie in, since every declaration after the first
+    // not listed is not listed either.
     const notListed = [];
+    const dl = { n: 0, s: -1, e: -1 };
     const stop = (why, damage) => { if (res.stops.length < 8) res.stops.push(why); if (damage) res.damaged = true; };
     const finish = () => {
       // The bytes of code not listed, counted once, and the bytes no
@@ -761,7 +767,17 @@ const InnoInstaller = (() => {
       const gaps = complement(cover, b.length);
       const lost = gaps.reduce((n, g) => n + g[1] - g[0], 0);
       if (res.ok && lost > 0) stop(fmt(lost) + ' bytes of it lie outside its declarations and its functions\' code', true);
-      res.notListed.bytes = union(notListed.concat(gaps));
+      // The declarations' bytes are disjoint from each other and from the
+      // names of imports and functions; only a function's code, which may
+      // lie anywhere, can overlap them, and in their span that overlap is
+      // counted twice (never past the span).
+      const x = notListed.concat(gaps);
+      let n = union(x);
+      if (dl.n > 0) {
+        const inSpan = union(x.map(r => [Math.max(r[0], dl.s), Math.min(r[1], dl.e)]));
+        n += Math.min(dl.e - dl.s, dl.n + inSpan) - inSpan;
+      }
+      res.notListed.bytes = n;
       return res;
     };
     try {
@@ -786,7 +802,9 @@ const InnoInstaller = (() => {
           if (t !== null && lines.add(t)) return;
           res.full = true;
         }
-        notListed.push([at, at + n]);
+        dl.n += n;
+        if (dl.s < 0 || at < dl.s) dl.s = at;
+        if (at + n > dl.e) dl.e = at + n;
       };
       const attrs = () => {
         const n = rd32();
@@ -1282,8 +1300,14 @@ const InnoInstaller = (() => {
       const loc = this.m.locs.get(item.loc);
       const ch = this.m.chunks.get(item.chunk);
       if (loc.size > limit) throw InnerFiles.stop('size', fmt(loc.size) + ' bytes, over the ' + Codecs.fmtSize(limit) + ' read here');
+      // A chunk stopped by damage refuses the files that start at or past
+      // where it stopped (the NSIS reader's rule): the file it cut is
+      // decoded again to the same bytes, charged again, its row said once,
+      // so a read given back reads again to what the first gave. A stop of
+      // a budget or a clock refuses every file it would cut (`forget`
+      // lets that stop go).
       const dead = this.dead.get(item.chunk);
-      if (dead && loc.sub + loc.size > dead.pos) throw this.fail(dead.why, 'its chunk\'s stream stopped at byte ' + fmt(dead.pos) + ' of its output, before this file\'s end (' + dead.message + ')', path, dead.memberWhy);
+      if (dead && loc.sub + loc.size > dead.pos && (dead.why !== 'unreadable' || loc.sub >= dead.pos)) throw this.fail(dead.why, 'its chunk\'s stream stopped at byte ' + fmt(dead.pos) + ' of its output, before this file\'s end (' + dead.message + ')', path, dead.memberWhy);
       for (const k of Array.from(this.runs.keys())) if (k !== item.chunk) this.drop(k);
       let r = this.runs.get(item.chunk);
       if (!r || r.pos > loc.sub) {
@@ -1879,6 +1903,17 @@ const InnoInstaller = (() => {
       if (gapBytes) out.incomplete.push({ what: 'the Inno Setup installer\'s file locations leave bytes of their chunks that no file names: Loupe did not analyse them', why: 'its file locations place the files of their chunk so that ' + fmt(gapBytes) + ' bytes in ' + fmt(places) + ' place' + (places === 1 ? '' : 's') + ' lie before or between them (the first: ' + first + ', by its locations); this is what the locations say: nothing was decoded for it', severity: 'medium' });
     }
     for (const ch of model.chunks.values()) delete ch.spans;
+    // A file over the per-file cap is never read (`_file`, and the contents
+    // scan, InnerFiles.maxBytes()), so its chunk is never decoded to its
+    // end and that end is never checked: known now, it makes the read
+    // partial as any other stop does.
+    const fileCap = lim('INNER_MAX_FILE_BYTES', 32 * 1024 * 1024);
+    let overCap = 0;
+    for (const { u, ch } of fileList) if (ch.ok && !ch.encrypted && u.l.size > fileCap) overCap++;
+    if (overCap) {
+      info.stops.push(fmt(overCap) + ' file' + (overCap === 1 ? '' : 's') + ' over the ' + Codecs.fmtSize(fileCap) + ' Loupe reads of one file: ' + (overCap === 1 ? 'its chunk is' : 'their chunks are') + ' not decoded to the end, and the bytes after ' + (overCap === 1 ? 'it are' : 'them are') + ' not checked');
+      partial = true;
+    }
     const fileAdds = [];
     for (const { u, ck, ch, at } of fileList) {
       const l = u.l;

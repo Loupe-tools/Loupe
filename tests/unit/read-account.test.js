@@ -496,6 +496,63 @@ test('Inno Setup: a file stopped by the decode budget, given back, reads again',
   assert.equal(b.length, 200000);
 });
 
+test('Inno Setup: a file whose chunk is cut short, given back, reads again to the bytes, the charge and the one row its first read gave; a file past the cut stays refused', async () => {
+  // One zlib chunk, its stream cut inside its second file; a third file
+  // lies past the cut.
+  const L0 = ctx.INNO_LAYOUTS;
+  const parts = [bytesOf(30000, 41), bytesOf(120000, 42), bytesOf(40000, 43)];
+  const z = require('node:zlib').deflateSync(Buffer.concat(parts));
+  const body = z.subarray(0, Math.floor(z.length * 0.5));
+  const locs = [];
+  let at = 0;
+  parts.forEach((p) => { locs.push({ chunk: 0, sub: at, size: p.length, flags: ['ChunkCompressed'], sha: IB.sha(p) }); at += p.length; });
+  const prog = IB.build(L0, {
+    id: 'Inno Setup Setup Data (6.7.0)',
+    header: { strings: { AppName: 'cut test' }, fields: { CompressMethod: 'cmZip' } },
+    entries: { files: locs.map((_, i) => ({ s: { DestName: '{app}\\c' + i + '.bin' }, f: { LocationEntry: i } })) },
+    chunks: [{ method: 'raw', data: body }],
+    locations: locs,
+  }).bytes;
+  const L = await listed(() => new ctx.PeRenderer().analyzeForSecurity(ab(prog), 'setup.exe'));
+  const files = innoFiles(L.f).filter(e => e.inno === 'file');
+  assert.deepEqual(Array.from(files, e => e.path), ['{app}/c0.bin', '{app}/c1.bin', '{app}/c2.bin']);
+  const rows = () => Array.from(L.f.incomplete || [], x => x.what).filter(w => /Inno Setup installer/.test(w));
+  const before = state(L);
+  const acct = InnerFiles.account();
+  await files[0].read({ account: acct });
+  const m = acct.mark();
+  const s1 = state(L);
+  const first = await files[1].read({ account: acct });
+  const cost = minus(state(L), s1);
+  assert.ok(first.length > 0 && first.length < parts[1].length, 'the cut file comes out in part: ' + first.length);
+  assert.deepEqual(Buffer.from(first), Buffer.from(parts[1].subarray(0, first.length)));
+  await assert.rejects(files[2].read({ account: acct }), (e) => e.innerWhy === 'unreadable');
+  const rows1 = rows();
+  assert.ok(rows1.some(w => /cut short/.test(w)), JSON.stringify(rows1));
+  // The cut file's read given back (as a scan that starts again does),
+  // then read again: the same bytes, the archive budget charged what the
+  // first read charged and the decode budget never less (the decoder was
+  // let go: the chunk is decoded again from its start), and no row more
+  // than the first read and the refused file gave.
+  acct.giveBack(m);
+  assert.deepEqual(minus(state(L), before), minus(s1, before));
+  const s2 = state(L);
+  const again = await files[1].read({ account: acct });
+  assert.deepEqual(Buffer.from(again), Buffer.from(first));
+  const cost2 = minus(state(L), s2);
+  assert.equal(cost2.bytes, cost.bytes);
+  assert.ok(cost2.used >= cost.used && cost.used > 0, JSON.stringify([cost2, cost]));
+  await assert.rejects(files[2].read({ account: acct }), (e) => e.innerWhy === 'unreadable');
+  assert.deepEqual(rows(), rows1);
+  // Given back whole, read in order again: the same.
+  acct.giveBack();
+  assert.deepEqual(minus(state(L), before), ZERO);
+  const whole = InnerFiles.account();
+  await files[0].read({ account: whole });
+  assert.deepEqual(Buffer.from(await files[1].read({ account: whole })), Buffer.from(first));
+  assert.deepEqual(rows(), rows1);
+});
+
 // ── A file whose turn a stop cut short ─────────────────────────────────
 //
 // Its read is given back (since the mark taken before it) and the file is
