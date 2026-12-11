@@ -648,9 +648,14 @@ const PARSER_LIMITS = Object.freeze({
   //   SCRATCH_AUTO_BYTES text Auto, a hint or the "decode every span in
   //                      place" step hands to the decoders; above it they
   //                      say so instead of running.
+  //   SCRATCH_HISTORY_BYTES what the undo history of one scratchpad
+  //                      holds: every string (2 bytes a UTF-16 unit) and
+  //                      byte array of its entries, a replaced input
+  //                      among them; past it the oldest entries go.
   SCRATCH_MAX_BYTES:  32 * 1024 * 1024,
   SCRATCH_MAX_STEPS:  100,
   SCRATCH_AUTO_BYTES: 4 * 1024 * 1024,
+  SCRATCH_HISTORY_BYTES: 64 * 1024 * 1024,
 
   WORKER_TIMEOUT_MS:    300_000,             // 5 min — preemptive deadline on
 
