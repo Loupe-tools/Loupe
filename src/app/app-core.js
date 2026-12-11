@@ -56,19 +56,16 @@ class App {
     // with a fresh `[]` literal — clears go through `_resetNavStack` so
     // breadcrumb repaint stays in lockstep.
     this._navStack = [];
-    // ── Aggregate archive-expansion budget (single owner, H5) ───────────
-    // Shared across every archive renderer in the recursive drill-down
-    // chain. Reset only on top-level loads via `_handleFiles` —
-    // drill-down loads (which call `_loadFile` directly) intentionally
-    // share the budget so the recursion is bounded as a whole. See
-    // `src/archive-budget.js` for the contract.
+    // ── The load's budgets (H5) ─────────────────────────────────────────
+    // `_archiveBudget` (src/archive-budget.js: what archive renderers list
+    // and unpack) and `_decodeBudget` (src/codecs/codec-budget.js: what the
+    // codecs decode) of the file shown: objects of its top-level load,
+    // shared by every drill-down in it. Which ones the App holds when, and
+    // what a load gets: "The load's budgets", at `_loadBudgetsHold` below.
+    // These first ones belong to no file.
     this._archiveBudget = (typeof ArchiveBudget !== 'undefined')
       ? new ArchiveBudget()
       : null;
-    // What the codecs (src/codecs/) may decode in one top-level load:
-    // PARSER_LIMITS.DECODE_LOAD_BYTES, shared by every decode call in it.
-    // Same lifetime as `_archiveBudget` (reset beside it, one per contents
-    // scan). See `src/codecs/codec-budget.js`.
     this._decodeBudget = (typeof CodecBudget !== 'undefined')
       ? new CodecBudget()
       : null;
@@ -1534,27 +1531,20 @@ class App {
   // Drill-down loads must NOT call this helper — they push the current
   // frame via `_pushNavState` in `app-load.js` and rely on the stack
   // surviving the subsequent `_loadFile` call.
-  _resetNavStack() {
+  // `budgets` ({ archive, decode }): what the App holds after it, the
+  // budgets of the view being put back (`_switchWorkspaceEntry`); new ones
+  // without (a top-level load starts, or nothing is shown).
+  _resetNavStack(budgets) {
     // Defensive — always restore the invariant even if some code path
     // nulled the stack out from under us.
     if (!Array.isArray(this._navStack)) this._navStack = [];
     if (this._navStack.length) this._navStack.length = 0;
-    // Reset the aggregate archive-expansion budget alongside the nav
-    // stack — the two have identical lifetimes (top-level loads only;
-    // drill-downs share both). Co-locating the resets here means every
-    // existing call site (file picker, drag/drop, paste, _handleFiles,
-    // _clearFile, …) inherits the budget reset for free, and a future
-    // refactor cannot accidentally clear one without the other. See
-    // `src/archive-budget.js` (H5). A contents scan's budgets lent to the
-    // App for an analysis that is under way are never what a load resets
-    // or holds: the load gets budgets of its own (`_innerLoansEnd`).
-    if (typeof this._innerLoansEnd === 'function') this._innerLoansEnd(true);
-    if (this._archiveBudget && typeof this._archiveBudget.reset === 'function') {
-      this._archiveBudget.reset();
-    }
-    if (this._decodeBudget && typeof this._decodeBudget.reset === 'function') {
-      this._decodeBudget.reset();
-    }
+    // The budgets have the nav stack's lifetime (top-level loads only;
+    // drill-downs share both): every call site (file picker, drag/drop,
+    // paste, _handleFiles, _clearFile, …) gets the load's budgets here.
+    // Never reset in place: a hidden entry's listing still holds the
+    // objects its own load had.
+    this._loadBudgetsHold(budgets || null, true);
     // Repaint breadcrumbs so the trail can't visually outlive the
     // frames it was describing. `_renderBreadcrumbs` is mixed in by
     // `app-load.js` — guard for the (unlikely) case it loaded out of
@@ -1562,6 +1552,66 @@ class App {
     if (typeof this._renderBreadcrumbs === 'function') {
       try { this._renderBreadcrumbs(); } catch (_) { /* cosmetic */ }
     }
+  }
+
+  // ── The load's budgets ──────────────────────────────────────────────
+  //
+  // The archive budget and the decode budget bound what one top-level load
+  // reads: the file opened and everything opened from it. They are objects
+  // of that load, never reset in place. Readers take them off the App
+  // (`window.app._archiveBudget`, `_decodeBudget`) while they read, and a
+  // listing keeps the ones it took for its members' reads, so the rule is
+  // which objects the App holds:
+  //
+  //   * A top-level load (a file opened, dropped, pasted or picked; a
+  //     "Dropped files" list; a Timeline set; a workspace entry loaded
+  //     again because its view was not kept; the scratchpad) gets new ones
+  //     (`_resetNavStack`).
+  //   * What is opened from a shown file shares its budgets: a drill-down,
+  //     a file opened from a "Dropped files" list or a folder, a Timeline's
+  //     source or a scratchpad's result opened in the analyser; and so do
+  //     Back and a kept frame painted again. Back to a folder's (or a
+  //     "Dropped files" list's) own view gives new ones: each file in it
+  //     is a file of its own (`_restoreNavFrame`).
+  //   * A workspace entry's kept view keeps its load's budgets
+  //     (`_stashShownEntry`), and showing it again puts them back
+  //     (`_switchWorkspaceEntry`). They go with the view: a removed or
+  //     evicted entry's go with it, and an entry whose view was dropped is
+  //     loaded again as a top-level load. A view hidden before its own load
+  //     settled is not kept (a reader of that load may have taken the
+  //     newer load's budgets): it is loaded again too.
+  //   * Nothing shown (✕, cleared): new ones that are no file's.
+  //
+  // So, whenever no load is pending, the App holds the budgets of what is
+  // shown, and no file's reads are charged to another file's budgets (a
+  // load that is still pending when another file is shown is the
+  // exception: its readers take the budgets off the App as they list, so
+  // what they read from then on is charged to the file shown). The
+  // contents scan's loans of its own budgets (app-inner-scan.js) stand in
+  // front of them for one analysis: what the App holds is what is beneath
+  // them (`_innerHoldBeneath`, `_loadBudgets`).
+
+  // The budgets the App holds beneath any loans of a scan's: { archive, decode }.
+  _loadBudgets() {
+    if (typeof this._innerBeneath === 'function') {
+      return { archive: this._innerBeneath('archive'), decode: this._innerBeneath('decode') };
+    }
+    return { archive: this._archiveBudget, decode: this._decodeBudget };
+  }
+
+  // The App holds `budgets`, or new ones. `start`: as a load starts (the
+  // contents scan's loans out on the App are cut and the start counted,
+  // `_innerLoansEnd`); otherwise a view is put back and an analysis under
+  // way keeps its loans, `budgets` going beneath them.
+  _loadBudgetsHold(budgets, start) {
+    const b = budgets || {
+      archive: (typeof ArchiveBudget !== 'undefined') ? new ArchiveBudget() : null,
+      decode: (typeof CodecBudget !== 'undefined') ? new CodecBudget() : null,
+    };
+    if (start && typeof this._innerLoansEnd === 'function') this._innerLoansEnd(true);
+    if (typeof this._innerHoldBeneath === 'function') { this._innerHoldBeneath(b); return; }
+    this._archiveBudget = b.archive;
+    this._decodeBudget = b.decode;
   }
 
 }

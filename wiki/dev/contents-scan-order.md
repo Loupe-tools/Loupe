@@ -54,8 +54,11 @@ What waits is bytes, never a listing. In a nested container's turn its members a
 - For each analysis the scan puts loans of its budgets on the App (`loan()`), never the budgets. A file opened or drilled into meanwhile cuts them (`_innerLoansEnd`): it gets budgets of its own, and the file under analysis is analysed again.
 - The scan lends only if no load has started since it last passed its gate. A file opened while it reads the next file to analyse finds no loan; that analysis is not started and is done again, as if cut (`_innerLend`).
 - No loan is on the App while a load is pending: from the call of `_loadFile` until it settles, however it ends (`_innerLoadStart`). The gate waits until none is, and the lend refuses meanwhile.
-- Either way, a file left and come back to ends with the result of an undisturbed scan, as far as the page's budgets allow.
-- The page's two budgets are one object each for every opened file (`_resetNavStack` resets them in place): what another file's load and scan charge them is gone for the first file's own reads.
+- Either way, a file left and come back to ends with the result of an undisturbed scan.
+- The load's two budgets are objects of each top-level load, never reset in place: a hidden workspace view keeps its own, and they are on the App again when it is shown (`_loadBudgetsHold`). What another file's load and scan charge reaches none of the first file's reads.
+- The exception is a load still pending when another file is opened or switched to: its readers take the budgets off the App as they list, so what they read from then on is charged to the file shown.
+- A file whose view is hidden before its load has settled keeps no view: it is loaded again when shown, so a reader of its load that ran after the newer load started holds nothing of the newer one's.
+- The time a scan waits at its gate for a load is not counted on its clock (`INNER_TIME_MS`).
 - A stopped run still finishing a file starts no worker job, and a new run of the same scan waits for it (`InnerScan.RUNS`).
 
 ## Which listers rank their members

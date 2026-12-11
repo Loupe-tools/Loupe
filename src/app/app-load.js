@@ -66,17 +66,23 @@ extendApp({
   // taking its place): the loans of a contents scan's budgets out on the
   // App are cut as it is called, and none goes on it meanwhile
   // (`_innerLoadStart`, app-inner-scan.js).
+  // The workspace entry it shows counts it as pending meanwhile too
+  // (`_workspaceLoadStart`): a view hidden before its load settles is not
+  // kept.
   async _loadFile(file, prefetchedBuffer, opts) {
     const settle = typeof this._innerLoadStart === 'function' ? this._innerLoadStart() : null;
+    const shows = { settle: null };
     try {
-      return await this._loadFileRun(file, prefetchedBuffer, opts);
+      return await this._loadFileRun(file, prefetchedBuffer, opts, shows);
     } finally {
+      if (shows.settle) shows.settle();
       if (settle) settle();
     }
   },
 
-  async _loadFileRun(file, prefetchedBuffer /* optional – passed by Timeline fallback */, opts = {}) {
+  async _loadFileRun(file, prefetchedBuffer /* optional – passed by Timeline fallback */, opts = {}, shows = null) {
     if (this._workspaceBeforeLoad(file, opts)) return;
+    if (shows && typeof this._workspaceLoadStart === 'function') shows.settle = this._workspaceLoadStart();
     // A load that resets nothing (a drill-down) while a contents scan's
     // analysis has loans of the scan's budgets on the App (cut as this load
     // was called): it holds the budgets they stood in front of
@@ -1964,30 +1970,23 @@ extendApp({
     this._setRenderResult(state.currentResult || null);
     this._yaraResults = state.yaraResults;
 
-    // Folder-root sibling budget reset.
+    // Folder-root siblings: new budgets.
     //
-    // `_archiveBudget` is the aggregate decompression cap (50k entries /
-    // 256 MiB) shared across a single drill-down chain so that
-    // ZIP-of-JAR-of-MSIX-of-7z can't expand unboundedly. For folder
-    // ingest the same budget is used, but each top-level sibling is a
-    // genuinely independent file — without resetting on Back, opening
-    // five large samples in sequence would bleed budget from sibling
-    // 1 into sibling 2..5 and trip the abort check on the second large
-    // open. `_resetNavStack` already calls `_archiveBudget.reset()`
-    // when the entire stack is cleared (fresh file load); here we
-    // mirror that behaviour for the per-sibling case. We can detect a
-    // folder-root frame by the dispatch id stamped onto
+    // The load's budgets (the archive budget's 50k entries / 256 MiB, the
+    // decode budget) are shared across a single drill-down chain so that
+    // ZIP-of-JAR-of-MSIX-of-7z can't expand unboundedly. A file opened
+    // from a folder (or a "Dropped files" list) shares the folder's, but
+    // each sibling is a genuinely independent file: back on the folder's
+    // own view, the App holds new budgets, so opening five large samples
+    // in sequence does not bleed budget from sibling 1 into sibling 2..5
+    // ("The load's budgets", app-core.js). New objects, never the old ones
+    // reset in place: the sibling left behind keeps what it read. A
+    // folder-root frame is told by the dispatch id stamped onto
     // `currentResult` (`render-route.js` records it on every dispatch
     // and `_setRenderResult` swaps it in along with the rest of the
     // restored result).
-    if (state.currentResult
-        && state.currentResult.dispatchId === 'folder'
-        && this._archiveBudget
-        && typeof this._archiveBudget.reset === 'function') {
-      // Never a contents scan's budget lent for an analysis under way.
-      if (typeof this._innerLoansEnd === 'function') this._innerLoansEnd(true);
-      this._archiveBudget.reset();
-      if (this._decodeBudget && typeof this._decodeBudget.reset === 'function') this._decodeBudget.reset();
+    if (state.currentResult && state.currentResult.dispatchId === 'folder') {
+      this._loadBudgetsHold(null, true);
     }
 
     const pc = document.getElementById('page-container');

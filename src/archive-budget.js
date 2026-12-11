@@ -11,9 +11,10 @@
 // own cap, but the user's memory and patience burn through the chain.
 //
 // `ArchiveBudget` closes that gap by aggregating across every archive
-// renderer in the recursion. One budget per top-level load (reset by
-// `App._handleFiles`, NOT by drill-down loads — the recursion intentionally
-// shares a single budget). When either cap trips, archive renderers stop
+// renderer in the recursion. One budget per top-level load (a new object
+// for each, `App._loadBudgetsHold`; drill-down loads share it — the
+// recursion intentionally shares a single budget — and a hidden workspace
+// view keeps its own). When either cap trips, archive renderers stop
 // appending rows, set their local `truncated` flag, and surface a single
 // `IOC.INFO` row in the sidebar pointing at the cap that fired.
 //
@@ -28,8 +29,10 @@
 //     'limit'). Spent bytes never stop a listing.
 //
 // Contract:
-//   * `reset()` — call once per top-level load. Restores the budget to
-//     full and clears any prior `reason`. Drill-downs MUST NOT call this.
+//   * `reset()` — restores the budget to full and clears any prior
+//     `reason`. The App never resets a load's budget in place (a listing
+//     of a hidden file still holds it): a top-level load gets a new one.
+//     Drill-downs MUST NOT call this.
 //   * `consume(n, bytes)` — call before pushing each archive row, with
 //     `bytes` 0. Returns `true` when the budget is still healthy, `false`
 //     once it has just become exhausted (or was already exhausted). The
