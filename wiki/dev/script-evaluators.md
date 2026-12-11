@@ -46,8 +46,9 @@ The five files are in `src/decoders/`.
 1. **A script is never run.** An evaluator parses the text and computes its values itself, never through the host's `eval` or `Function`.
 2. **Nothing reaches the host.** Host objects, files, the network, the registry and processes are unknown values. A standard variable comes from a table in the code (`DEFAULT_ENV` in `cmd-eval.js`, `ENV_DEFAULTS` and `AUTO_VARS` in `ps-obfuscation.js`), never from the computer Loupe runs on.
 3. **Unknown stays unknown.** A value the evaluator cannot know (a host object's answer, `Environ`, a file read) is an `unk` value, written back as the script's own text. Never a guess.
-4. **Control-flow throws are plain objects** (`FAIL`, `ParseError`, `Thrown`). An `Error` would capture a stack trace for every unknown value. A certain throw, such as a member of `null`, is a `Thrown` (`Vm.nullRef`).
+4. **Control-flow throws are plain objects** (`FAIL`, `ParseError`, `Thrown`). An `Error` would capture a stack trace for every unknown value. A certain throw (a member of `null`) is a `Thrown`.
 5. **A host object answers as its documentation says, or not at all.** A member it lacks is unknown, counted by name (`miss`).
+6. **A built-in's member the model lacks is unknown** (`unhad`); only a name no engine has (`PROTO_NAMES`) is `undefined`.
 
 ### Everything is charged to the budget
 
@@ -113,14 +114,14 @@ The evaluators follow code whose path depends on values they do not know. An arm
 
 ### Effects and needs
 
-A JScript run records them in a `World` (`ScriptEval.makeWorld`; its header has shapes and caps).
+A JScript run records them in a `World` (`ScriptEval.makeWorld`; see its header).
 
-1. **An unknown value carries its origins** (`o`), each saying how it holds it (`q`).
-2. **A statement comes from content followed to what runs it** (`ScriptEval.statements`).
-3. **A condition's guard is what it was computed from** (`World.guardOf`): one request's answer alone, "depending on the answer"; else "may".
-4. **A command line's program is its first word** (`ScriptEval.progWord`); the rest is that program's (`World.run`), and starting it makes earlier files "may".
+1. **An unknown value carries its origins** (`o`), each with how it holds it (`q`).
+2. **A statement is content followed to what runs it, in one form** (`ScriptEval.statements`), never graded. Its rating is a rule on that form (`rating`).
+3. **A command line's program is its first word** (`progWord`); the rest is that program's.
+4. **A file is its path text** (`World.key`), compared by case and `/` only.
 5. **Host state, files included, lives in properties** a script cannot write (`comKey`, `Vm.filesFs`), so arms put it back.
-6. **The report reads it from the file:** a `script-behaviour` stub sets `findings.scriptBehaviour` (`scriptRun`).
+6. **The report reads it from the file:** a `script-behaviour` stub sets `findings.scriptBehaviour`.
 
 ### The rewrite
 

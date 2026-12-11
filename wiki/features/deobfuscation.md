@@ -53,19 +53,28 @@ For JScript run by Windows Script Host, Loupe also follows what the script does 
 |---|---|
 | **Behaviour** | Each call that reaches outside the script: a request, a command run, a file written or read, a registry value, with its arguments resolved |
 | **Next stage** | What the script would need from outside to go on, such as a request's answer, a file or an environment variable, and where that value goes |
-| **Download and run** | A high finding when the script itself runs the answer to a request: as code, as a command line, or saved to a file it then starts, decoded or not |
-| **Depending on the answer** | The same high finding, when the only checks in its way are on that answer itself: its status, its size, its content |
-| **Handed to a program** | A medium finding when the script starts another program with a command line that names the saved file or holds the answer, or opens a saved file that is not a program |
-| **Download and run, may** | A medium finding when that is only possible: behind a check on anything else, after another program may have changed the file, or through a function Loupe cannot follow |
+| **Download and run** | The script's own calls that take a request's answer to what runs it, and what each was handed, as written |
 | **Evaluation** | How far the evaluation went: a stop, statements it could not read, calls it could not follow, what its caps left out |
+
+**Download and run** has one form per way, rated by that form alone:
+
+| Form | Rating |
+|---|---|
+| "the answer to `GET …` is [decoded by this script and] run as code (eval)" | high |
+| "… is run as a command (WScript.Shell.Run)" | high |
+| "… is saved to `P`; the script then starts `P` (WScript.Shell.Run)" | high when `P` as written ends in an extension Windows runs and the verb, if one is given, is `open` or `runas`; else medium |
+| "… is saved to `P`; the script then starts `cmd` with a command line that contains that path: `…`" | medium |
+| "the script starts `mshta` with a command line that holds the answer to `GET …`: `…`" | medium |
+| "a value this script computes from the answer …", through a function Loupe cannot follow | medium |
 
 - A part of an argument Loupe cannot know is written `…`, or by what it stands for: `%TEMP%`, `[one of: …]` for an address picked from a list.
 - **Download and run** is said only where Loupe followed the answer from the request to what runs it. A script that fetches and only shows or compares the answer gets no such finding.
+- **It reports what the evaluation followed.** Checks on the way are not judged, and every call is taken to succeed; the finding says so once.
 - **What only depends on the answer is not the answer:** its length, a test on it, a number computed from it, or a choice among fixed commands.
-- **What another program does is its own.** The finding says what the script hands over, such as `cmd /c start …` or `mshta …`, and shows that command line; it never reads cmd.exe's or a launcher's rules.
-- **A file is "run" only when its extension is one Windows runs** or hands to a script host or an installer; a `.txt` or `.pdf` started that way is opened.
+- **What another program does is its own.** The finding shows the command line the script hands over, such as `cmd /c start …` or `mshta …`; it never reads cmd.exe's or a launcher's rules.
+- **A file is the path text the script wrote.** A save and a start are linked when they name the same text, compared without case and with `/` as `\`. Two different texts are two files.
 - **Files follow the script's own calls:** a file deleted, moved, renamed or written again through the file-system or stream objects is no longer the answer, and one written in a branch may be there.
-- **Other programs may change them.** Once the script starts another program, or makes a call Loupe does not follow that could reach a file (WMI, an archive unpacked), a file written before may have changed.
+- **What other programs do to a file is not judged**, nor what a call Loupe does not follow does (WMI, an archive unpacked).
 - A call in a function nothing calls is listed but never counted as run. Windows Script Host never calls `onload`, nor an asynchronous request's handler unless the script waits.
 - Loupe never sends the request. Whoever does is seen by the server, which may answer with a decoy.
 - The objects followed: `MSXML2.XMLHTTP`, `WinHttp.WinHttpRequest`, `ADODB.Stream`, `WScript.Shell`, `Scripting.FileSystemObject`, `Shell.Application`, WMI's `Win32_Process` and `GetObject("script:…")`, under any version of their names.
