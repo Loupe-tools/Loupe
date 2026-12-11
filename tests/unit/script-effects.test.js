@@ -519,7 +519,7 @@ test('one form: a flow behind a check not decided, after a place the script may 
   const code = [A + 'is run as code (eval)'];
   const cases = [
     // (Each is true on the path the comment names.)
-    ['if (WScript.Arguments.length < 0) eval(x.responseText);', code], // the check passes (as written; whether it can is not judged)
+    ['if (WScript.Arguments.length > 9) eval(x.responseText);', code], // ten arguments
     ['if (WScript.Arguments.length) WScript.Quit(); eval(x.responseText);', code], // no argument
     ['if (WScript.Arguments.length) throw 1; eval(x.responseText);', code], // no argument
     ['try { if (WScript.Arguments.length) throw 1; eval(x.responseText); } catch (e) {}', code], // no argument
@@ -528,7 +528,7 @@ test('one form: a flow behind a check not decided, after a place the script may 
     ["var c = WScript.Arguments.length ? x.responseText : 'calc'; eval(c);", code], // an argument
     ['if (x.status == 200) eval(x.responseText);', code], // the answer's status is 200
     ['if (x.status != 200) WScript.Quit(); eval(x.responseText);', code], // the status is 200
-    ['if (x.responseText.length < 0) eval(x.responseText);', code], // the check passes (as written)
+    ['if (x.responseText.length > 99999) eval(x.responseText);', code], // the answer is that long
     ["if (x.status == 200 && new ActiveXObject('Scripting.FileSystemObject').FileExists('C:\\\\a')) eval(x.responseText);", code], // 200, the file there
     ['var s = String(x.status); for (var i = 0; i < WScript.Arguments.length; i++) s = "0"; if (s == "200") eval(x.responseText);', code], // no argument, 200
     ['var a = [0]; a[WScript.Arguments.length] = x.status; if (a[0] == 200) eval(x.responseText);', code], // no argument, 200
@@ -565,7 +565,16 @@ test('on no path: a save in one arm and the start in the other, code after an en
     'throw 1; eval(x.responseText);',
     save + "f.DeleteFile('C:\\\\t\\\\a.exe'); sh.Run('C:\\\\t\\\\a.exe');",
     save + "var t = f.CreateTextFile('C:\\\\t\\\\a.exe', true); t.Write('benign'); t.Close(); sh.Run('C:\\\\t\\\\a.exe');",
+    // (What the answer is: a string, whose length is not below 0; a
+    // request not sent has no status: reading it throws.)
+    'if (x.responseText.length < 0) eval(x.responseText);',
+    "if (typeof x.responseText == 'number') eval(x.responseText);",
+    "var y = new ActiveXObject('MSXML2.XMLHTTP'); y.open('GET', 'http://dl.example.invalid/next', false); if (y.status == 200) eval(x.responseText);",
   ]) assert.deepEqual(run(head + t).said, [], t);
+  // (Sent on some way there, or caught: on that way.)
+  for (const t of ["var y = new ActiveXObject('MSXML2.XMLHTTP'); y.open('GET', 'http://b.example.invalid/', false); if (WScript.Arguments.length) y.send(); if (y.status == 200) eval(x.responseText);",
+    "var y = new ActiveXObject('MSXML2.XMLHTTP'); y.open('GET', 'http://b.example.invalid/', false); try { y.status; } catch (e) { eval(x.responseText); }",
+    'if (x.responseText.length >= 0) eval(x.responseText);']) assert.equal(run(head + t).said.length, 1, t);
 });
 
 test('a number computed from the answer only depends on it, whatever the operator; a string joined with + carries it', () => {
@@ -838,6 +847,12 @@ test('caps: a cheap call of one kind does not spend what a request needs; past a
   assert.deepEqual(run(reqs + tail).said, ['an answer that is not listed is run as code (eval)']);
   const files = fso + " for (var i = 0; i < 260; i++) { var t = f.CreateTextFile('C:\\\\t\\\\d' + i + '.txt', true); t.Close(); }\n";
   assert.deepEqual(run(files + XHR + SAVE('C:\\\\t\\\\a.exe') + SH + "sh.Run('C:\\\\t\\\\a.exe');").said, ['the answer to GET http://dl.example.invalid/next is saved to C:\\t\\a.exe; the script then starts C:\\t\\a.exe (WScript.Shell.Run)']);
+  // Past the files followed, a path the script saved is still linked by
+  // its text: a start of it is said; one of another program is not.
+  const past = XHR + SH + "for (var j = 0; j < 260; j++) { var s = new ActiveXObject('ADODB.Stream'); s.Open(); s.Type = 1; s.Write(x.responseBody); s.SaveToFile('C:\\\\t\\\\g' + j + '.exe', 2); }\n";
+  assert.deepEqual(run(past + "sh.Run('C:\\\\t\\\\g259.exe');").said, ['the answer to GET http://dl.example.invalid/next is saved to a file that is not listed; the script then starts C:\\t\\g259.exe (WScript.Shell.Run)']);
+  assert.deepEqual(run(past + "sh.Run('notepad.exe');").said, []);
+  assert.deepEqual(run(past + "if (WScript.Arguments.length) { var s = new ActiveXObject('ADODB.Stream'); s.Open(); s.Type = 1; s.Write(x.responseBody); s.SaveToFile('C:\\\\t\\\\z.exe', 2); } else sh.Run('C:\\\\t\\\\z.exe');").said, []);
   // The cut is a part not read, and a fact.
   const all = await scan(reqs + tail);
   assert.ok(all.some(x => x && x._incomplete && /listed only part/.test(x._incomplete.what)));

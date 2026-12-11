@@ -220,6 +220,8 @@ const JsEval = (() => {
   // An arm of an expression that gave no value (it threw).
   const NO_VAL = Object.freeze({ noVal: true });
   const LOOSE = Object.freeze({ loose: true });
+  // Longer than any string an engine holds.
+  const STR_LEN = 2 ** 32;
   // A value whose text, put into a string, is a number's or a few fixed
   // words: one not known only depends on where it came from (`num`,
   // `iv`), as a number computed from it does (`Vm.failOp`).
@@ -3562,7 +3564,8 @@ const JsEval = (() => {
           const ts = v.may.map(x => (x === MISSING ? 'undefined' : x === null ? 'object' : typeof x));
           if (ts.every(x => x === ts[0])) return ts[0];
         }
-        if (isUnk(v)) return v.iv ? 'number' : unk(node);
+        // (One known to be a string, `str`: a string.)
+        if (isUnk(v)) return v.iv ? 'number' : v.str ? 'string' : unk(node);
         if (v === null) return 'object';
         if (typeof v !== 'object') return typeof v;
         return (isT(v, 'fn') || isT(v, 'native')) ? 'function' : 'object';
@@ -4687,7 +4690,9 @@ const JsEval = (() => {
       if (isUnk(o)) {
         this.mayThrow();
         this.convMaybe(k);
-        if (k === 'length') return this.depends(node, o.o, true);
+        // (A string's length: a whole number, not below 0 nor past what
+        // any engine holds, `STR_LEN`.)
+        if (k === 'length') { const u = this.depends(node, o.o, true); if (o.str && !Object.isFrozen(u)) u.iv = [0, STR_LEN]; return u; }
         const ko = unkKey(k) ? this.world.depend(this.oOf(k)) : null;
         const lo = lostObj(o) ? o.of || o : null;
         // (An item of one written at a place not known may be another
@@ -5397,8 +5402,11 @@ const JsEval = (() => {
             this.hs(o, H_NEED, Object.assign({}, n, { ready: 'yes' }));
             return this.depends(node, n.ns.length ? n.ns.slice() : null, true);
           }
-          // (The status of the answer: it depends on the request alone.)
+          // (The status of the answer: it depends on the request alone.
+          // Read where it was sent on no way here, the object throws.)
           if (key === 'status' || key === 'statustext') {
+            const sent = this.hgAll(o, H_NEED);
+            if (sent !== GONE && sent.every(x => !x || !x.st)) throw new Thrown(unk(node));
             const a = this.answer(o, node, false);
             return isUnk(a) && a.o ? this.depends(node, a.o, key === 'status') : a;
           }

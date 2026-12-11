@@ -1128,6 +1128,13 @@ const ScriptEval = (() => {
   // What the files a script writes hold in all (characters or bytes), per
   // run: past it, a file's content is not kept (only where it came from).
   const FILE_TEXT = 4 * 1024 * 1024;
+  // Files past FILES_MAX that hold a value from outside: their paths are
+  // kept, at most LOST_MAX of them and LOST_TEXT characters, so a start of
+  // the same path text is still linked to them ("a file that is not
+  // listed"); past those, not even that (`more.lostPaths`).
+  const LOST_MAX = 4096;
+  const LOST_TEXT = 256 * 1024;
+  const LOST_FILE = Object.freeze({ st: true, lost: true, path: 'a file that is not listed', o: null, bytes: null, text: null });
   const UNKNOWN_TEXT = '\u2026';
   const Q_RANK = Object.freeze({ dep: 0, comp: 1, dec: 2, raw: 3 });
   const rankOf = (x) => Q_RANK[x.q] * 2 + (x.may ? 0 : 1);
@@ -1246,8 +1253,11 @@ const ScriptEval = (() => {
       const m = new Map();
       this.fs = { get: (k) => (m.has(k) ? m.get(k) : [undefined]), set: (k, v) => { m.set(k, [v]); }, may: (k, l) => { m.set(k, l); }, keys: () => m.keys(), size: () => m.size };
       // Files past FILES_MAX that hold a value from outside: where it came
-      // from, for a file that is not listed (`file`).
+      // from, for a file that is not listed (`file`); how many paths of
+      // theirs are kept, and their characters (LOST_MAX).
       this.lostFiles = null;
+      this.lostN = 0;
+      this.lostChars = 0;
     }
 
     // One more of a kind kept (`kind`), within `max`.
@@ -1528,14 +1538,13 @@ const ScriptEval = (() => {
       if (k === null) return null;
       const all = this.fs.get(k);
       if (!all) return null;
-      const states = all.filter(x => x && x.st);
-      if (!states.length && this.lostFiles && this.lostAll) return { states: [{ st: true, path: 'a file that is not listed', o: this.maybe(this.lostFiles), bytes: null, text: null }], may: true, lost: true };
       return this.statesOf(all);
     }
 
-    // `{ states, may }` of what a file kept may be (`file`).
+    // `{ states, may }` of what a file kept may be (`file`). (One past
+    // FILES_MAX: what any file past it may hold.)
     statesOf(all) {
-      const states = all.filter(x => x && x.st);
+      const states = all.filter(x => x && x.st).map(x => (x.lost ? { st: true, path: x.path, o: this.lostFiles ? this.maybe(this.lostFiles) : null, bytes: null, text: null } : x));
       return { states, may: states.length !== all.length || states.length > 1 };
     }
 
@@ -1572,7 +1581,18 @@ const ScriptEval = (() => {
       const g = this.fs.get(k);
       if (g && g.every(x => x === undefined) && !this.room1(st && st.o ? 'file:out' : 'file:own', FILES_MAX)) {
         this.more.files++;
-        if (st && st.o) { this.lostFiles = this.union(this.lostFiles, st.o); this.lostAll = true; }
+        if (st && st.o) {
+          this.lostFiles = this.union(this.lostFiles, st.o);
+          // (Its path kept, as a file that is not listed, `LOST_FILE`.)
+          if (this.lostN < LOST_MAX && this.lostChars + k.length <= LOST_TEXT) {
+            this.lostN++;
+            this.lostChars += k.length;
+            this.b.work(k.length);
+            this.b.hold(k.length * 2 + 64);
+            this.fs.set(k, LOST_FILE);
+            if (k.includes('\u0000')) this.vague.add(k);
+          } else this.more.lostPaths = (this.more.lostPaths || 0) + 1;
+        }
         return;
       }
       this.b.work(k.length);
@@ -1894,6 +1914,7 @@ const ScriptEval = (() => {
     for (const k of Object.keys(m.effects || {}).sort()) out.push(m.effects[k] + ' ' + (kinds[k] || k) + ' not listed');
     for (const k of Object.keys(m.needs || {}).sort()) out.push(m.needs[k] + ' ' + (k === 'net' ? 'answers' : k === 'env' ? 'environment variables' : k === 'file' ? 'files read' : 'registry values') + ' needed, not listed one by one');
     if (m.files) out.push(m.files + ' files written past the ' + FILES_MAX + ' followed');
+    if (m.lostPaths) out.push(m.lostPaths + ' of them whose path was not kept either');
     if (m.fileText) out.push(m.fileText + ' files whose content was not kept (past ' + (FILE_TEXT >> 20) + ' MiB in all)');
     if (m.refs) out.push(m.refs + ' names not followed (random names, paths)');
     if (m.uses) out.push(m.uses + ' uses of values from outside not listed');
