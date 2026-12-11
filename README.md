@@ -78,7 +78,7 @@ More than 120 file types, [listed in full](wiki/features/supported-formats.md) w
 - **What's inside.** An email is rated by its worst attachment, an archive by its worst member, and a document, PDF or installer by the worst file it carries.
 - **Obfuscation, peeled back.** Base64, hex, gzip, XOR and character-code chains are unwrapped layer by layer. VBScript, VBA, JScript, PowerShell and batch scripts are deobfuscated by evaluating their expressions, never by running them.
 - **Office, PDF and Java attacks.** Macros, DDE, remote templates and OLE exploits are flagged in documents. A PDF's actions and scripts are followed to what they do, and every class in a JAR is read for what its code does.
-- **Executables, taken apart.** PE, ELF and Mach-O files get a one-line verdict: signer, packer, suspicious imports, ATT&CK capabilities and pivot hashes. .NET, Python (PyInstaller, py2exe) and AutoIt programs and NSIS installers are unpacked into their code and files, and Go build info is read.
+- **Executables, taken apart.** PE, ELF and Mach-O files get a one-line verdict: signer, packer, suspicious imports, ATT&CK capabilities and pivot hashes. .NET, Python, AutoIt, NSIS and Inno Setup programs are unpacked into their code and files, and Go build info is read.
 - **Damaged and disguised files.** A file Loupe could not fully read says what was missed and is never rated cleaner for it. Damaged documents and archives are read as Word's repair or 7-Zip would, and archives hidden in other files are found.
 - **Phishing.** Spoofed senders, failed authentication, look-alike domains, credential-harvesting forms, ClickFix fake CAPTCHAs, and QR codes hidden in images, PDFs and emails.
 

@@ -125,6 +125,27 @@ const PARSER_LIMITS = Object.freeze({
   NSIS_HEADER_MS:                  5_000,
   NSIS_SCRIPT_MS:                  2_000,
   NSIS_SCRIPT_CHARS:               8 * 1024 * 1024,
+  //   INNO_*              an Inno Setup installer
+  //                       (src/renderers/inno-installer.js): its setup
+  //                       data's two blocks decoded (the header, every
+  //                       entry, wizard images, the DLLs Setup loads, the
+  //                       file locations; real ones are KBs to ~4 MB for
+  //                       9,504 files) and the clock for that decode and
+  //                       its walk; the clock of the Pascal script walks
+  //                       of a load (one for the opened file and every
+  //                       installer inside it; one for its contents scan);
+  //                       the characters the Pascal script's walk keeps
+  //                       (its listing and its facts); the characters each
+  //                       kind of entry keeps, in units ([Files] four,
+  //                       [Run], [Registry], [INI], [Icons] and the custom
+  //                       messages one each, the others a quarter: about
+  //                       16 M characters in all). Its files are read under
+  //                       the contents scan's caps and the load's budgets.
+  INNO_SETUP_BYTES:                32 * 1024 * 1024,
+  INNO_SETUP_MS:                   5_000,
+  INNO_SCRIPT_MS:                  2_000,
+  INNO_SCRIPT_CHARS:               8 * 1024 * 1024,
+  INNO_ENTRY_CHARS:                1024 * 1024,
   SEVENZ_MEMBER_CODERS:            8,
   SEVENZ_MEMBER_HOLD:              32 * 1024 * 1024,
   SEVENZ_MEMBER_WINDOWS:           144 * 1024 * 1024,

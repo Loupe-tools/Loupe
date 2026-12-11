@@ -551,6 +551,79 @@ const ReportFacts = (() => {
     }
   }
 
+  // An Inno Setup installer read by its reader (`exeInfo.inno`,
+  // src/renderers/inno-installer.js): what it is, the release whose layout
+  // read it, how its files are compressed, what its setup data says it does
+  // (each kind of entry, its conditions as written; InnoInstaller's
+  // FACT_ROWS rows a kind, counts exact) and its Pascal script's imports,
+  // functions and strings. The values are the file's.
+  const INNO_ENTRIES = [
+    ['run', 'Inno Setup: [Run]', ['Name', 'Parameters', 'WorkingDir', 'Verb', 'Flags', 'ShowCmd', 'Wait', 'Check', 'Tasks', 'Components', 'BeforeInstall', 'AfterInstall']],
+    ['uninstallRun', 'Inno Setup: [UninstallRun]', ['Name', 'Parameters', 'WorkingDir', 'RunOnceId', 'Flags', 'Check']],
+    ['registry', 'Inno Setup: [Registry]', ['Root', 'Subkey', 'ValueName', 'ValueType', 'ValueData', 'Flags', 'Check', 'Tasks']],
+    ['icons', 'Inno Setup: [Icons]', ['IconName', 'Filename', 'Parameters', 'WorkingDir', 'Check', 'Tasks']],
+    ['ini', 'Inno Setup: [INI]', ['Filename', 'Section', 'Entry', 'Value', 'Flags']],
+    ['installDelete', 'Inno Setup: [InstallDelete]', ['Name', 'Type', 'Check']],
+    ['uninstallDelete', 'Inno Setup: [UninstallDelete]', ['Name', 'Type', 'Check']],
+    ['files', 'Inno Setup: [Files]', ['SourceFilename', 'DestName', 'Data', 'Flags', 'Check', 'Tasks', 'Components', 'BeforeInstall', 'AfterInstall', 'DownloadUserName', 'DownloadPassword', 'ExtractArchivePassword']],
+    ['dirs', 'Inno Setup: [Dirs]', ['DirName', 'Flags', 'Check']],
+    ['tasks', 'Inno Setup: [Tasks]', ['Name', 'Description', 'Flags', 'Check']],
+    ['types', 'Inno Setup: [Types]', ['Name', 'Description', 'Check']],
+    ['components', 'Inno Setup: [Components]', ['Name', 'Description', 'Types', 'Check']],
+    ['languages', 'Inno Setup: [Languages]', ['Name', 'LanguageName', 'LanguageID']],
+  ];
+  function inno(out, f) {
+    const n = f.exeInfo && f.exeInfo.inno;
+    if (!n) return;
+    const hd = n.header || {};
+    const code = n.code || null;
+    const files = Number.isFinite(n.inside) ? n.inside : Math.max(0, (n.listed || 0) - (n.program ? 1 : 0) - arr(n.dlls).length);
+    out.fields('inno', 'Inno Setup installer', [
+      ['Version', str(n.version)],
+      ['Setup data id', str(n.id)],
+      ['Layout', n.layout ? 'Inno Setup ' + n.layout + ' (' + str(n.layoutBy) + ')' : null],
+      ['Read by a guess', str(n.guess)],
+      ['Strings', n.unicode === null || n.unicode === undefined ? null : (n.unicode ? 'Unicode' : 'ANSI, read as Windows-1252')],
+      ['Setup data', n.size ? n.size + ' bytes at byte ' + n.offset : 'at byte ' + n.offset],
+      ['Files at', n.filesAt ? n.filesAt : null],
+      ['Compression', str(n.compression)],
+      ['Encryption', n.encryption && n.encryption !== 'none' ? (n.encryption === 'full' ? 'full (setup data and files)' : 'files') : n.encryptionUsed ? 'some files' : null],
+      ['Password', n.password ? true : null],
+      ['Privileges required', str(n.privileges)],
+      ['App name', str(hd.AppName)], ['App version', str(hd.AppVersion)], ['Publisher', str(hd.AppPublisher)],
+      ['Publisher URL', str(hd.AppPublisherURL)], ['Support URL', str(hd.AppSupportURL)], ['Updates URL', str(hd.AppUpdatesURL)],
+      ['App id', str(hd.AppId)], ['Install folder', str(hd.DefaultDirName)], ['Start menu group', str(hd.DefaultGroupName)],
+      ['Architectures allowed', str(hd.ArchitecturesAllowed)], ['64-bit mode on', str(hd.ArchitecturesInstallIn64BitMode)],
+      ['Setup program', n.program ? n.program.size + ' bytes at byte ' + n.program.offset + ' (a file inside it)' : null],
+      ['DLLs Setup loads', arr(n.dlls).length ? arr(n.dlls).map(d => d.path + ' (' + d.size + ' bytes)').join(', ') : null],
+      ['[Files] entries', n.files === undefined ? null : n.files],
+      ['Files inside', n.id ? files : null],
+      ['Setup data files inside', arr(n.data).length || null],
+      ['[Files] entries with no data in it', n.external || null],
+      ['Pascal script', code ? code.bytes + ' bytes' + (code.ok ? ', ' + code.functions + ' functions, ' + code.nImports + ' imported, ' + code.nStrings + ' strings' : ': ' + str(code.error))
+        + (code.notListed ? '; not listed: ' + (code.ok ? code.notListed.functions + ' functions, ' : '') + code.notListed.bytes + ' bytes (its compiled bytes are a file inside it)' : '') : null],
+      ['What this lists', str(n.states)],
+      ['Not read', arr(n.stops).length ? join(n.stops, '; ') : null],
+      ['Listing', n.scriptChars ? n.scriptChars + ' characters (the listing file inside it' + (n.scriptFile ? ': its first ' + n.scriptFile.bytes + ' of ' + n.scriptFile.of + ' bytes, what the contents scan analyses of a text file' : '') + ')' : null],
+    ]);
+    if (arr(n.data).length) out.table('inno.data', 'Inno Setup: texts, messages and images its setup data carries (files inside it)', ['File', 'Size', 'What'], arr(n.data).map(d => [str(d.path), d.size, str(d.what)]), { keys: 'file' });
+    const e = n.entries || {};
+    for (const [k, title, cols] of INNO_ENTRIES) {
+      const l = e[k];
+      if (!l || !arr(l.rows).length) continue;
+      // An entry whose values were not kept says so in its first column.
+      out.table('inno.' + k, title, cols, arr(l.rows).map(r => (r && r._notKept ? cols.map((c, i) => (i ? null : '(not kept: past the characters Loupe keeps of this kind)')) : cols.map(c => str(r[c])))), { keys: 'file' });
+      const more = l.n - arr(l.rows).length;
+      if (more > 0 || l.lost) out.list('inno.' + k + '.more', title + ', not kept', [(more > 0 ? more + ' more' : '') + (more > 0 && l.lost ? '; ' : '') + (l.lost ? l.lost + ' of this kind are not listed: past the characters Loupe keeps of it' : ' (the listing file inside it has them all)')]);
+    }
+    if (code && code.ok) {
+      if (arr(code.imports).length) out.table('inno.imports', 'Inno Setup: functions its Pascal script imports', ['Function', 'DLL'], arr(code.imports).map(x => [str(x[2]), str(x[1]) || null]), { keys: 'file' });
+      if (arr(code.exported).length) out.list('inno.functions', 'Inno Setup: functions its Pascal script names', arr(code.exported).map(String), { keys: 'file' });
+      if (arr(code.strings).length) out.list('inno.strings', 'Inno Setup: strings in its Pascal script', arr(code.strings).map(String), { keys: 'file' });
+      if (code.stringsCut) out.list('inno.strings.more', 'Inno Setup: strings in its Pascal script, not kept', ['more than these (the listing file inside it has them all)']);
+    }
+  }
+
   // What a PE / ELF / Mach-O carries (`exeInfo.contents`,
   // src/exe-contents.js): the files inside it by where they came from,
   // the resources and overlay pieces listed, and what was not listed and
@@ -1083,7 +1156,7 @@ const ReportFacts = (() => {
   }
 
   const PRODUCERS = Object.freeze([
-    triage, pe, dotnet, elf, macho, pythonPacked, autoit, wrappers, sfx7z, nsis, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
+    triage, pe, dotnet, elf, macho, pythonPacked, autoit, wrappers, sfx7z, nsis, inno, exeContents, pyc, mitre, autoExec, x509, jar, clickOnce, msix, browserExt, msi, html, hta,
     relabel, mof, xslt, scf, libraryMs, wasm, pcap, scriptRun, recorded,
   ]);
 

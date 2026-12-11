@@ -90,6 +90,21 @@ test('au3 text is read by every plain-text rule but those that opt out', () => {
   }
 });
 
+// An Inno Setup installer's listing (`[Inno Setup script].iss`, the
+// installer reader's `scriptKind`) is plain text to the rules, as `au3` is:
+// every rule that reads plain text reads it.
+test('iss text is read by every plain-text rule', () => {
+  const rules = [];
+  for (const f of fs.readdirSync(path.join(ROOT, 'src', 'rules'))) {
+    if (!f.endsWith('.yar')) continue;
+    rules.push(...Y.parseRules(fs.readFileSync(path.join(ROOT, 'src', 'rules', f), 'utf8')).rules);
+  }
+  const on = (tag) => new Set(rules.filter(r => Y._matchesAppliesTo(r.meta && r.meta.applies_to, tag)).map(r => r.name));
+  const plain = on('plaintext'), iss = on('iss');
+  assert.deepEqual([...plain].filter(n => !iss.has(n)).sort(), []);
+  assert.ok(Y.FORMAT_PREDICATES.is_inno.includes('iss'));
+});
+
 // A program's own data (src/exe-contents.js) is no format but where the
 // bytes come from: a rule opts out of it with `!program-data`, and `any`
 // does not take it in.

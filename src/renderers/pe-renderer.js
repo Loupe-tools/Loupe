@@ -2343,6 +2343,15 @@ class PeRenderer {
         }
       } catch (_) { /* the card shows the analysis; the report says the same */ }
 
+      // ── An Inno Setup installer's setup data and script (src/renderers/inno-view.js) ──
+      try {
+        const ino = this._findings && this._findings.exeInfo && this._findings.exeInfo.inno;
+        if (ino && typeof InnoView !== 'undefined') {
+          const script = (this._findings._innerFiles || []).find(e => e && e.source === 'inno' && e.innoScript);
+          for (const c of InnoView.sections(ino, this, { script })) wrap.appendChild(c);
+        }
+      } catch (_) { /* the card shows the analysis; the report says the same */ }
+
       // ── Which wrapper it is (src/renderers/exe-wrappers-view.js) ──
       try {
         const info = this._findings && this._findings.exeInfo;
@@ -2357,7 +2366,7 @@ class PeRenderer {
       try {
         const info = this._findings && this._findings.exeInfo;
         if (info && typeof ExeContentsView !== 'undefined') {
-          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay' || e.source === 'sevenz' || e.source === 'nsis'));
+          const members = (this._findings._innerFiles || []).filter(e => e && (e.source === 'resource' || e.source === 'overlay' || e.source === 'sevenz' || e.source === 'nsis' || e.source === 'inno'));
           const card = ExeContentsView.section(info.contents, this, { members, bytes });
           if (card) wrap.appendChild(card);
         }
@@ -4269,9 +4278,10 @@ class PeRenderer {
           // entropy because it is compressed: whether that rates waits for
           // its reader (src/exe-contents.js, after this analysis), and is
           // judged then on the bytes of `ranges` its reader did not read.
-          const nsisAt = (pe.wrappers || []).find(w => w.kind === 'nsis' && w.payload && w.payload.offset >= oStart && w.payload.offset < oStart + 4096);
+          // The same for an Inno Setup installer's payload.
+          const nsisAt = (pe.wrappers || []).find(w => (w.kind === 'nsis' || w.kind === 'inno') && w.payload && w.payload.offset >= oStart && w.payload.offset < oStart + 4096);
           const rateOverlay = (label, ioc, ranges) => {
-            if (nsisAt) { pendingOverlay = { label, ioc, ranges }; return; }
+            if (nsisAt) { pendingOverlay = { label, ioc, ranges, kind: nsisAt.kind }; return; }
             _bumpRisk(label, 2, 'high', 'overlay');
             pushIOC(findings, ioc);
           };
@@ -4705,7 +4715,9 @@ class PeRenderer {
     // stream's end) are rated as any overlay. Its reader's claims not
     // taken, the overlay is rated as it is.
     if (pendingOverlay) {
-      const n = findings.exeInfo && findings.exeInfo.nsis;
+      const inno = pendingOverlay.kind === 'inno';
+      const who = inno ? 'Inno Setup' : 'NSIS';
+      const n = findings.exeInfo && findings.exeInfo[inno ? 'inno' : 'nsis'];
       const taken = n && Array.isArray(n.taken) ? n.taken : null;
       const rate = (label, ioc) => {
         findings.riskScore = (findings.riskScore || 0) + 2;
@@ -4718,22 +4730,22 @@ class PeRenderer {
       else {
         const left = PeRenderer._rangesMinus(pendingOverlay.ranges || [], taken);
         const size = left.reduce((k, [a, b]) => k + b - a, 0);
-        if (!size) findings.metadata['Overlay Type'] = 'the NSIS installer\'s payload, read by its reader: its files and its script are files inside it';
+        if (!size) findings.metadata['Overlay Type'] = 'the ' + who + ' installer\'s payload, read by its reader: its files and its script are files inside it';
         else {
           const ent = PeRenderer._entropyOf(bytes, left);
           const pct = (size / Math.max(1, bytes.length)) * 100;
           const magic = typeof BinaryOverlay !== 'undefined' ? BinaryOverlay.sniffMagic(bytes.subarray(left[0][0], Math.min(left[0][1], left[0][0] + 32))) : null;
           const where = left.slice(0, 4).map(([a, b]) => (b - a).toLocaleString() + ' B at ' + a).join(', ') + (left.length > 4 ? ', …' : '');
           if (pct > 10 && ent > 7.2 && !magic) {
-            rate(`Large high-entropy data past the image that the NSIS installer's reader did not read (${size.toLocaleString()} B, ${pct.toFixed(1)}% of file, entropy ${ent.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, {
+            rate(`Large high-entropy data past the image that the ${who} installer's reader did not read (${size.toLocaleString()} B, ${pct.toFixed(1)}% of file, entropy ${ent.toFixed(2)}) with no recognised container magic — likely packed / encrypted payload`, {
               type: IOC.PATTERN,
               value: 'High-entropy overlay [T1027.002]',
               severity: 'high',
-              note: `Bytes past the image outside what the NSIS installer's reader read (${where}), ${pct.toFixed(1)}%, entropy ${ent.toFixed(2)}, no recognised magic`,
+              note: `Bytes past the image outside what the ${who} installer's reader read (${where}), ${pct.toFixed(1)}%, entropy ${ent.toFixed(2)}, no recognised magic`,
               _noDomainSibling: true,
             });
           } else {
-            findings.metadata['Overlay Type'] = 'the NSIS installer\'s payload, read by its reader, and ' + size.toLocaleString() + ' bytes past the image it did not read' + (magic ? ' (' + magic.label + ')' : '');
+            findings.metadata['Overlay Type'] = 'the ' + who + ' installer\'s payload, read by its reader, and ' + size.toLocaleString() + ' bytes past the image it did not read' + (magic ? ' (' + magic.label + ')' : '');
           }
         }
       }

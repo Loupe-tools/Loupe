@@ -88,6 +88,9 @@ HELPER_FILES = {
     'sevenz-sfx.js',       # a 7-Zip self-extractor's archive and configuration block
     'nsis-installer.js',   # an NSIS installer's files, uninstaller and script
     'nsis-view.js',        # the NSIS cards of the PE view
+    'inno-layouts.js',     # Inno Setup's record layouts per release (generated)
+    'inno-installer.js',   # an Inno Setup installer's files, Setup program and listing
+    'inno-view.js',        # the Inno Setup cards of the PE view
 }
 
 # ── Regexes (each mirrors a build-time gate from scripts/build.py) ────────
