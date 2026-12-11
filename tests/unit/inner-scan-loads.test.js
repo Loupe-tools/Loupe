@@ -308,3 +308,40 @@ test('an analysis that comes to lend while a load is pending is not started, wai
   assert.equal(scan.budget.bytes, 100);
   assert.deepEqual(watch.seen, []);
 });
+
+// A load called while an analysis has its loans on the App cuts them as it
+// is called (no live loan on the App while it is pending), and then holds
+// what it held before this count: budgets of its own for a load that resets
+// them (a file opened), the ones the loans stood in front of for a
+// drill-down, which shares its file's.
+test('a load called during an analysis cuts its loans at once; a file opened then holds budgets of its own, a drill-down the ones they stood in front of', async () => {
+  for (const how of ['opened', 'drill']) {
+    const app = loadApp();
+    const shown = { archive: app._archiveBudget, decode: app._decodeBudget };
+    // As the workspace does for a file opened: the nav stack reset, which
+    // resets the App's budgets.
+    if (how === 'opened') app._workspaceBeforeLoad = function () { this._resetNavStack(); return false; };
+    const scan = ownScan();
+    assert.equal(await app._innerScanGate(scan), true);
+    const rec = app._innerLend(app, scan);
+    assert.ok(rec && rec.archive.lent && rec.decode.lent);
+    let held = null;
+    await withRun(async () => {
+      held = { archive: app._archiveBudget, decode: app._decodeBudget };
+      return { _superseded: true };
+    }, async () => {
+      const p = app._loadFile(fileOf('b.jar'), null, how === 'drill' ? { drill: true } : undefined);
+      // Cut in the same turn as the call.
+      assert.equal(rec.archive.lent, null, how);
+      assert.equal(rec.decode.lent, null, how);
+      await p;
+    });
+    for (const k of ['archive', 'decode']) {
+      assert.equal(InnerFiles.lender(held[k]), held[k], how + ' ' + k + ': not a loan');
+      if (how === 'drill') assert.equal(held[k], shown[k], k);
+      else assert.notEqual(held[k], shown[k], k + ': budgets of its own, not the page\'s reset in place');
+    }
+    app._innerUnlend(rec);
+    assert.equal(app._archiveBudget, held.archive, how);
+  }
+});

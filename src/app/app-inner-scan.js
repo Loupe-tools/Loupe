@@ -810,15 +810,17 @@ extendApp({
     return InnerScan.PENDING.get(host || this._innerHost()) || 0;
   },
 
-  // A load starts on this App (`_loadFile`, as it is called): the loans
-  // out on it are cut and the start counted (`_innerLoansEnd`; a load that
-  // resets nothing, a drill-down, then holds the budgets they stood in
-  // front of), and it is pending until the function returned is called,
-  // which `_loadFile` does once its promise settles. A second call does
-  // nothing, so the count always comes back to what it was.
+  // A load starts on this App (`_loadFile`, as it is called): the start is
+  // counted and every loan out on it is cut (`_innerLoansCut`), and it is
+  // pending until the function returned is called, which `_loadFile` does
+  // once its promise settles. A second call does nothing, so the count
+  // always comes back to what it was. The App's fields keep the loans,
+  // cut, until the load decides what it holds (`_innerLoansEnd`): budgets
+  // of its own for a load that resets them, the ones they stood in front of
+  // for a drill-down.
   _innerLoadStart() {
     const app = this;
-    this._innerLoansEnd(false);
+    this._innerLoansCut();
     InnerScan.PENDING.set(app, (InnerScan.PENDING.get(app) || 0) + 1);
     let open = true;
     return () => {
@@ -1544,15 +1546,11 @@ extendApp({
     return !!((rec.archive && rec.archive.isCut) || (rec.decode && rec.decode.isCut));
   },
 
-  // A load starts on this App: every loan of a scan's budgets out on it is
-  // cut (each analysis that holds one is done again: `_innerAnalyzeFile`), and
-  // the App holds budgets the load can reset and hold. `fresh` (a load
-  // that resets them: a file opened): new ones, the load's alone.
-  // Otherwise (a drill-down) the ones the loans stood in front of, which
-  // a drill-down shares with the file it is in.
-  // Every load's start comes here, a loan out or not: it is counted
-  // (`InnerScan.LOADS`), so a scan between its gate and its lend sees it.
-  _innerLoansEnd(fresh) {
+  // A load starts on this App: it is counted (`InnerScan.LOADS`), and every
+  // loan of a scan's budgets out on it is cut (a cut loan stands for a copy
+  // of its budget as it was: nothing read through it reaches the scan's).
+  // Whether one was.
+  _innerLoansCut() {
     InnerScan.LOADS.set(this, (InnerScan.LOADS.get(this) || 0) + 1);
     const open = InnerScan.LENT.get(this);
     if (!open || !open.size) return false;
@@ -1562,6 +1560,21 @@ extendApp({
         if (l && l.lent) { l.cut(); any = true; }
       }
     }
+    return any;
+  },
+
+  // A load starts on this App: every loan of a scan's budgets out on it is
+  // cut (each analysis that holds one is done again: `_innerAnalyzeFile`), and
+  // the App holds budgets the load can reset and hold. `fresh` (a load
+  // that resets them: a file opened): new ones, the load's alone.
+  // Otherwise (a drill-down) the ones the loans stood in front of, which
+  // a drill-down shares with the file it is in.
+  // Every load's start comes here, a loan out or not: it is counted
+  // (`InnerScan.LOADS`), so a scan between its gate and its lend sees it.
+  _innerLoansEnd(fresh) {
+    const any = this._innerLoansCut();
+    const open = InnerScan.LENT.get(this);
+    if (!open || !open.size) return false;
     for (const k of ['archive', 'decode']) {
       const field = k === 'archive' ? '_archiveBudget' : '_decodeBudget';
       let b = this[field];
