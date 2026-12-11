@@ -216,7 +216,6 @@ const JsEval = (() => {
   const ABSENT = Object.freeze({ absent: true });
   // An arm of an expression that gave no value (it threw).
   const NO_VAL = Object.freeze({ noVal: true });
-  const LOOSE = Object.freeze({ loose: true });
   const MAX_LITERAL = 64 * 1024;
   const MAX_ARRAY = 1 << 20;
   // Items of an array, arguments of a call, read for where they came
