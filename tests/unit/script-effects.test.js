@@ -628,6 +628,11 @@ test('a member the model does not have on a built-in is not known, never undefin
     '(function (a, b = 1) { }).length', '(function () { }).hasOwnProperty', 'Date', 'JSON', 'Enumerator', '"tan" in Math', '"toString" in {}', '"call" in (function () { })']) {
     assert.deepEqual(typeOf(e), [], e);
   }
+  // (Nor what the model does not follow of a built-in object: its tag,
+  // its names, whether a member can be deleted.)
+  for (const e of ['"" + Math', 'Object.keys(Math).length', 'delete Math.PI', 'Object.assign({}, Math).floor']) {
+    assert.deepEqual(run('eval("x=" + (' + e + '));').r.layers.map(l => l.text || l.code), [], e);
+  }
   // Certainly absent from what the script made, or past a string's end.
   for (const e of ['({}).foo', '(function () { }).foo', '"abc"[5]', '[1][3]']) assert.deepEqual(typeOf(e), ['x=undefined'], e);
   // A member of one of them, read or written, is not a certain error:

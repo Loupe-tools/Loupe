@@ -1327,7 +1327,8 @@ const JsEval = (() => {
     // (An object, a function, or an array given its own methods: as the
     // engine converts it, `toString` first.)
     if (isT(v, 'arr')) return ownPrim(v) ? toStr(convert(v, 'string')) : joinArr(v, ',');
-    if (isT(v, 'obj')) return customPrim(v) ? toStr(convert(v, 'string')) : '[object Object]';
+    // (A built-in object, `Math`: its own tag, not followed.)
+    if (isT(v, 'obj')) { if (v.builtin) fail(); return customPrim(v) ? toStr(convert(v, 'string')) : '[object Object]'; }
     if (isT(v, 're')) return '/' + v.src + '/' + v.flags;
     if (isT(v, 'fn') || (isT(v, 'native') && v.bound)) return toStr(convert(v, 'string'));
     fail();
@@ -3556,6 +3557,9 @@ const JsEval = (() => {
           // (One the engine may refuse to delete: not followed.)
           if ((isT(o, 'obj') || isT(o, 'fn')) && o.fixed && o.fixed.has(key)) { this.unfollowed++; this.lose(o); return unk(node); }
           if (o && o.frozen) { this.mayThrow(); this.lose(o); return unk(node); }
+          // (A built-in's member: whether it can be deleted is not
+          // followed; it may be gone.)
+          if (isT(o, 'native') || (isT(o, 'obj') && o.builtin)) { this.touch(o); if (o.p.has(key)) o.p.set(key, unk(LOST)); return unk(node); }
           if (isT(o, 'obj') || isT(o, 'fn') || isT(o, 'native') || isT(o, 'host')) {
             this.touch(o); o.p.delete(key); keysChanged(o.p);
             if (isT(o, 'host') && o.proto) this.loseBuiltins(key, o.proto);
@@ -3939,7 +3943,7 @@ const JsEval = (() => {
         for (const name of order) {
           const f = this.ownOrInherited(v, name);
           if (isUnk(f)) fail();
-          if (f === undefined && name === 'toString') return isT(v, 'obj') ? '[object Object]' : this.fnSource(v);
+          if (f === undefined && name === 'toString') { if (v.builtin) fail(); return isT(v, 'obj') ? '[object Object]' : this.fnSource(v); }
           if (!(isT(f, 'fn') || isT(f, 'native'))) continue;
           const r = this.call(f, v, [], this.engineNode);
           if (isUnk(r) || isT(r, 'part')) fail();
@@ -4603,7 +4607,7 @@ const JsEval = (() => {
       if (!(isT(o, 'obj') || isT(o, 'fn'))) return false;
       for (const x of srcs) {
         if (x === null || x === undefined || x === '') continue;
-        if (!isT(x, 'obj') || hasMissing(x)) { this.lose(o); return true; }
+        if (!isT(x, 'obj') || hasMissing(x) || x.builtin) { this.lose(o); return true; }
         // (Read as the engine reads them: an accessor's getter runs.)
         for (const k of ownKeys(x.p)) this.setProp(o, k, x.fixed ? this.getProp(x, k, this.engineNode) : x.p.get(k));
       }
@@ -6384,7 +6388,8 @@ const JsEval = (() => {
       const Obj = nat('Object', (t, a, node) => objOf(a, node));
       Obj.ctor = (a, node) => objOf(a, node);
       Obj.p.set('keys', nat('keys', (t, a) => {
-        if (isT(a[0], 'obj')) { if (hasMissing(a[0])) fail(); return self.newArr(ownKeys(a[0].p)); }
+        // (A built-in object's own names are not enumerable: not followed.)
+        if (isT(a[0], 'obj')) { if (hasMissing(a[0]) || a[0].builtin) fail(); return self.newArr(ownKeys(a[0].p)); }
         if (isT(a[0], 'arr')) {
           // (Holes are not listed; the array's other names follow.)
           const keys = [];
