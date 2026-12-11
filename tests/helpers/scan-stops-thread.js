@@ -42,6 +42,15 @@
 // returns once `other`'s scan has read a file, and the scan's file is
 // shown again once that scan is done. `other` (its root node and its
 // load's `budgets` when its scan was done) is in the reply's `other`.
+//
+// `{ how: 'pre', k }` opens `other` the same way, but earlier: while the
+// scan reads the k-th file it then analyses (its `read()` handed the
+// thread back), after its gate and before it lends. The load's start finds
+// no loan; its loading screen (`#loading`, which the scan's gate waits
+// out) stays up until its analysis is done; and its reader takes the
+// budgets it finds on the App once the scan has come to lend for the file
+// it read (right after that `_innerRoute` call has put its loans there,
+// or not). The reply's `preLent` says whether what it took was a loan.
 // ════════════════════════════════════════════════════════════════════════════
 
 const wt = require('node:worker_threads');
@@ -104,8 +113,9 @@ async function run(req) {
   };
   const top = await analysed(ctx, req.name, req.bytes, page);
   const f = top.f;
+  const pre = !!(plan && plan.how === 'pre');
   const lent = !!(plan && plan.how === 'load');
-  const other = req.other && !lent ? await analysed(ctx, 'other.zip', req.other, { archive: new g.ArchiveBudget(), decode: new g.CodecBudget() }) : null;
+  const other = req.other && !lent && !pre ? await analysed(ctx, 'other.zip', req.other, { archive: new g.ArchiveBudget(), decode: new g.CodecBudget() }) : null;
   const show = (x, buf) => { ctx.findings = x; ctx.currentResult = { buffer: buf }; ctx._innerScanKick(); };
   const keptBytes = () => ctx._innerStoppedList().reduce((n, e) => n + InnerScan.waitOf(e.inner).bytes, 0);
   const room = plan && plan.room != null ? plan.room : Infinity;
@@ -116,7 +126,7 @@ async function run(req) {
   const count = (scan, key) => {
     const st = InnerScan.top(scan);
     let c = counts.get(st);
-    if (!c) counts.set(st, c = { gate: 0, analysis: 0, lent: 0 });
+    if (!c) counts.set(st, c = { gate: 0, analysis: 0, lent: 0, read: 0 });
     return ++c[key];
   };
   const leave = () => {
@@ -142,6 +152,7 @@ async function run(req) {
   };
   const gate = ctx._innerScanGate;
   ctx._innerScanGate = function (scan) {
+    if (pending && scan.findings === f) readerTakes();
     if (scan.findings === f && ctx.findings === f) {
       out.gates++;
       if (count(scan, 'gate') === (plan && plan.kind === 'gate' ? plan.k : -1)) leave();
@@ -166,7 +177,68 @@ async function run(req) {
     await until(() => !o.f.inner || o.f.inner.items.length >= 1 || o.f.inner.state === 'done');
     return o;
   }
+  // The other file opened during a read of the scan's (`pre`): its load
+  // starts there; its reader takes the App's budgets once the scan has
+  // come to lend; its loading screen is up until its analysis is done.
+  let loading = false;
+  let pending = false;
+  let preLoad = null;
+  const screen = { classList: { contains: (c) => c === 'hidden' && !loading } };
+  const doc = g.document;
+  const byId = doc.getElementById;
+  function readerTakes() {
+    pending = false;
+    const load = { archive: g.app._archiveBudget, decode: g.app._decodeBudget };
+    const lentNow = InnerScan.LOANS
+      ? !!(InnerScan.LOANS.get(load.archive) || InnerScan.LOANS.get(load.decode)) : false;
+    out.preLent = lentNow;
+    preLoad = (async () => {
+      try {
+        const o = await analysed(ctx, 'other.zip', req.other, load);
+        o.load = load;
+        ctx.workspace.entries.push({ view: { frame: { findings: f, currentResult: { buffer: top.buffer } }, navStack: ctx._navStack } });
+        ctx._navStack = [];
+        show(o.f, o.buffer);
+        opened = o;
+      } catch (e) {
+        out.otherError = String((e && e.message) || e);
+      } finally {
+        loading = false;
+      }
+    })();
+  }
+  const take = ctx._innerTake;
+  ctx._innerTake = function (scan, entry, item, chain, ahead) {
+    if (!pre || ahead || opened || preLoad || pending || scan.findings !== f || ctx.findings !== f || !entry || typeof entry.read !== 'function') {
+      return take.call(this, scan, entry, item, chain, ahead);
+    }
+    const e = Object.create(entry);
+    e.read = async (how) => {
+      const r = await entry.read(how);
+      if (count(scan, 'read') === plan.k && !preLoad && !pending) {
+        out.left = true;
+        out.leaves++;
+        loading = true;
+        g.app._resetNavStack();
+        pending = true;
+      }
+      return r;
+    };
+    return take.call(this, scan, e, item, chain, ahead);
+  };
   const run0 = g.RenderRoute.run;
+  // The scan's analysis outlasts the load's (`pre`), as a JAR's does on
+  // the page: here both share the worker channels of the scan, which on
+  // the page are each their own.
+  let routing = null;
+  if (pre) {
+    g.RenderRoute.run = async function (...args) {
+      const mine = !!(routing && routing.findings === f);
+      const r = await run0.apply(this, args);
+      if (mine && preLoad) await preLoad;
+      return r;
+    };
+  }
   if (lent) {
     g.RenderRoute.run = async function (...args) {
       const r = await run0.apply(this, args);
@@ -181,7 +253,11 @@ async function run(req) {
   ctx._innerRoute = async function (scan, file, buffer) {
     if (lent && !opened && !window_ && scan.findings === f && ctx.findings === f
       && count(scan, 'lent') === plan.k) window_ = scan;
-    const r = await route.call(this, scan, file, buffer);
+    routing = scan;
+    let p;
+    try { p = route.call(this, scan, file, buffer); } finally { routing = null; }
+    if (pending && scan.findings === f) readerTakes();
+    const r = await p;
     if (scan.findings === f && ctx.findings === f) {
       out.analyses++;
       if (count(scan, 'analysis') === (plan && plan.kind === 'analysis' ? plan.k : -1) && out.leaves < times) { leave(); await later(40); }
@@ -190,10 +266,12 @@ async function run(req) {
   };
   const saved = InnerScan.limits;
   InnerScan.limits = () => Object.assign(saved(), { stoppedWait: room });
+  if (pre) doc.getElementById = function (id) { return id === 'loading' ? screen : byId.call(this, id); };
   try {
     show(f, top.buffer);
     await settle(ctx);
-    if (lent && opened) {
+    if (preLoad) await preLoad;
+    if ((lent || pre) && opened) {
       // The other file's scan, to its end; then its load's budgets.
       await settle(ctx);
       out.other = {
@@ -205,7 +283,7 @@ async function run(req) {
         }).root),
       };
     }
-    if (plan && (plan.how === 'workspace' || lent) && out.left) {
+    if (plan && (plan.how === 'workspace' || lent || (pre && opened)) && out.left) {
       const e = ctx.workspace.entries.pop();
       ctx.workspace.entries.push({ view: { frame: { findings: ctx.findings, currentResult: ctx.currentResult }, navStack: ctx._navStack } });
       ctx._navStack = e.view.navStack;
@@ -215,6 +293,7 @@ async function run(req) {
   } finally {
     InnerScan.limits = saved;
     g.RenderRoute.run = run0;
+    if (pre) doc.getElementById = byId;
   }
   out.state = f.inner.state;
   out.spent = { files: f.inner.spent.files, bytes: f.inner.spent.bytes };

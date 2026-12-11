@@ -646,3 +646,53 @@ test('a loan reset (a load that finds it where it resets its budgets): it is cut
   ld.charge(10);
   assert.equal(d.used, 40);
 });
+
+test('a loan forwards every field its budget keeps: the fields a budget has, used every way, are the ones a loan passes on, and a loan\'s own are its two', () => {
+  // A field added to ArchiveBudget or CodecBudget and not to the list its
+  // loan forwards would be the loan's own: written there, never on the
+  // budget it stands for.
+  const forwarded = (loan) => {
+    const proto = Object.getPrototypeOf(loan);
+    return Object.getOwnPropertyNames(proto)
+      .filter(k => { const d = Object.getOwnPropertyDescriptor(proto, k); return !!(d.get && d.set); }).sort();
+  };
+  const use = {
+    archive: (b) => {
+      b.consume(3, 10);
+      b.decoded(ArchiveBudget._byteCap() + 1);
+      b.lane().decoded(5);
+      b.giveBack({ entries: 1, bytes: 2, latch: 1 });
+      b.restore(b.snapshot());
+    },
+    decode: (b) => {
+      b.charge(600);
+      b.charge(600);
+      b.clock = { ms: 1, units: 2 };
+      b.scripts = { all: 1, files: 1 };
+      b.again += 1;
+      b.lane().charge(5);
+      b.giveBack({ used: 1, again: 1 });
+      b.restore(b.snapshot());
+    },
+  };
+  for (const [kind, make] of [['archive', () => new ArchiveBudget()], ['decode', () => new CodecBudget(1000, { label: 'the test' })]]) {
+    const b = make();
+    const fields = forwarded(b.loan());
+    assert.deepEqual(Object.keys(b).sort(), fields, kind + ': a new budget');
+    use[kind](b);
+    b.reset();
+    use[kind](b);
+    assert.deepEqual(Object.keys(b).sort(), fields, kind + ': a budget used');
+    // A loan used the same ways keeps no field of its own, and reads each
+    // as its budget has it.
+    const to = make();
+    const loan = to.loan();
+    use[kind](loan);
+    assert.deepEqual(Object.keys(loan).sort(), ['_cut', '_to'], kind + ': a loan used');
+    for (const k of fields) assert.equal(loan[k], to[k], kind + ': ' + k);
+    // Reset (which cuts it first), then used again.
+    loan.reset();
+    use[kind](loan);
+    assert.deepEqual(Object.keys(loan).sort(), ['_cut', '_to'], kind + ': a loan cut and used');
+  }
+});

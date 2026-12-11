@@ -75,7 +75,11 @@
 // a loan is there (a file opened, a drill-down) cuts it first
 // (`_innerLoansEnd`): the load gets budgets of its own, and the analysis
 // it came in the middle of is done again, under the scan's budgets as
-// they were before it.
+// they were before it. A load that starts before the loan is there (while
+// the scan reads the member it is about to analyse) has nothing to cut,
+// so the scan lends only when no load has started on the App since it
+// last passed its gate (`_innerLend`); an analysis that comes to lend
+// after one is not started, and takes the path of one a load cut.
 //
 // Order: level by level
 // ---------------------
@@ -166,6 +170,10 @@ const InnerScan = {
   LOANS: new WeakMap(),
   // The records of the analyses running (`open`), per App.
   LENT: new WeakMap(),
+  // How many loads have started on each App (`_innerLoansEnd`, whether or
+  // not a loan was out). A scan notes it when it passes its gate
+  // (`scan.loads`) and lends only while it is unchanged (`_innerLend`).
+  LOADS: new WeakMap(),
 
   // A run of a state that was stopped and has not returned yet (its
   // promise, which never rejects): a run of the same state started meanwhile
@@ -660,6 +668,9 @@ extendApp({
       rules: null,
       lastSig: null,
       lastSidebar: 0,
+      // The loads started on the App when it last passed its gate (or was
+      // made): what it may lend after (`_innerLend`).
+      loads: this._innerLoads(),
       // The bytes of the container and the ones above it, so a member
       // that is one of them again is not analysed again.
       chain: this._innerChain(f),
@@ -760,9 +771,24 @@ extendApp({
     for (;;) {
       if (!this._innerScanAlive(scan)) { scan.stopped = true; return false; }
       const loading = document.getElementById('loading');
-      if (!loading || loading.classList.contains('hidden')) return true;
+      if (!loading || loading.classList.contains('hidden')) {
+        // No load under way: the loads started so far are what its next
+        // analysis may lend after (`_innerLend`).
+        scan.loads = this._innerLoads();
+        return true;
+      }
       await new Promise(r => setTimeout(r, 60));
     }
+  },
+
+  // The App the scan lends to (`_innerRoute`), and how many loads have
+  // started on it.
+  _innerHost() {
+    return (typeof window !== 'undefined' && window.app) || this;
+  },
+
+  _innerLoads(host) {
+    return InnerScan.LOADS.get(host || this._innerHost()) || 0;
   },
 
   async _innerScanRun(scan) {
@@ -1411,9 +1437,12 @@ extendApp({
     // set on the shadow would leave every analysis drawing on the one
     // App's budget. Loans of them, which a load that starts meanwhile cuts
     // (`_innerLoansEnd`): `cut` then, and the file is analysed again
-    // (`_innerAnalyzeFile`), or on resume if its scan was stopped.
-    const host = (typeof window !== 'undefined' && window.app) || this;
+    // (`_innerAnalyzeFile`), or on resume if its scan was stopped. None
+    // when a load has started since the scan's gate (`_innerLend`): the
+    // analysis is not started, and is one a load cut.
+    const host = this._innerHost();
     const loan = this._innerLend(host, scan);
+    if (!loan) return { ctx, result: null, cut: true, refused: true };
     try {
       const result = await RenderRoute.run(file, buffer, ctx, null, 0);
       return { ctx, result, cut: this._innerLoanCut(loan) };
@@ -1423,7 +1452,13 @@ extendApp({
   },
 
   // Put loans of the scan's budgets on `host` for one analysis; its record.
+  // Null, and nothing put there, when a load has started on `host` since
+  // the scan last passed its gate (`scan.loads`): that load found no loan
+  // to cut, its readers may still take what is on the App, and a loan put
+  // there now would be theirs. A scan that never noted (made by hand,
+  // outside `_innerScanStart` and `_analyseFile`) lends.
   _innerLend(host, scan) {
+    if (scan && scan.loads !== undefined && this._innerLoads(host) !== scan.loads) return null;
     const rec = {
       host, archive: null, decode: null, open: true,
       shown: { archive: host._archiveBudget, decode: host._decodeBudget },
@@ -1471,7 +1506,10 @@ extendApp({
   // that resets them: a file opened): new ones, the load's alone.
   // Otherwise (a drill-down) the ones the loans stood in front of, which
   // a drill-down shares with the file it is in.
+  // Every load's start comes here, a loan out or not: it is counted
+  // (`InnerScan.LOADS`), so a scan between its gate and its lend sees it.
   _innerLoansEnd(fresh) {
+    InnerScan.LOADS.set(this, (InnerScan.LOADS.get(this) || 0) + 1);
     const open = InnerScan.LENT.get(this);
     if (!open || !open.size) return false;
     let any = false;
@@ -1509,8 +1547,11 @@ extendApp({
       if (run && run.late) throw new Error('inner-late');
       if (scan && scan.stopped) throw new Error('superseded');
     };
-    const { ctx, result, cut: lentCut } = await this._innerRoute(scan, file, buffer);
+    const { ctx, result, cut: lentCut, refused } = await this._innerRoute(scan, file, buffer);
     abandoned();
+    // Not started (a load started since the scan's gate): analysed again
+    // as one a load cut (`_innerAnalyzeFile`).
+    if (refused) return { findings: RenderRoute._emptyFindings(), format: '', dispatchId: '', formatTag: '', text: null, cut: true };
     const cf = ctx.findings || RenderRoute._emptyFindings();
     const format = (result && (result.formatTag || result.dispatchId)) || '';
     const dispatchId = (result && result.dispatchId) || '';
@@ -1702,6 +1743,7 @@ extendApp({
     const scan = {
       findings: null, stopped: false, t0: (typeof performance !== 'undefined') ? performance.now() : Date.now(),
       budget: new ArchiveBudget(), decodeBudget: new CodecBudget(), rules: null, lastSig: null, lastSidebar: 0,
+      loads: this._innerLoads(),
     };
     const res = await ctx._innerAnalyze(scan, file, buffer, Object.assign(InnerScan.limits(), { textBytes: Infinity }));
     const cf = res.findings;

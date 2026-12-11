@@ -322,3 +322,152 @@ test('an analysis cut by a load is done again under the scan\'s budgets as they 
     assert.equal(scan.decodeBudget.used, 10, how);
   }
 });
+
+// A load that starts after the scan's gate and before its lend (while it
+// reads the member it is about to analyse) has no loan to cut. The scan
+// then lends only if no load has started since its gate: otherwise the
+// analysis is not started, nothing goes on the App, and it takes the path
+// of one a load cut (the scan's state set back, the gate, then again).
+// The page's loading screen stands for the load under way: the gate waits
+// it out, as on the page.
+function loadingScreen() {
+  const el = { hidden: true, classList: { contains: (c) => c === 'hidden' && el.hidden } };
+  ctx.document = { getElementById: (id) => (id === 'loading' ? el : null) };
+  return el;
+}
+
+// `_innerAnalyzeFile` on `app` with the test's analysis: each try routes
+// (`_innerRoute`, with `RenderRoute.run` counted), `before(n)` runs as the
+// n-th try starts, `after(n)` once its lend is done or refused (still in
+// the same turn: the reader of a load that takes the App's budgets
+// "after the scan would have lent").
+async function analysedFile(app, scan, before, after) {
+  const out = { tries: 0, runs: 0 };
+  app._innerWithin = async (ms, fn) => fn({});
+  app._innerScanAlive = () => true;
+  app._innerAnalyze = async function (s) {
+    const n = ++out.tries;
+    if (before) before(n);
+    const run = RenderRoute.run;
+    RenderRoute.run = async () => {
+      out.runs++;
+      app._archiveBudget.decoded(100);
+      app._decodeBudget.charge(10);
+      await new Promise(r => setTimeout(r, 0));
+      return { dispatchId: 'zip' };
+    };
+    let p;
+    try { p = this._innerRoute(s, { name: 'm.zip', size: 1 }, new ArrayBuffer(1)); } finally { RenderRoute.run = run; }
+    if (after) after(n);
+    const r = await p;
+    const res = { findings: {} };
+    if (r.cut) res.cut = true;
+    return res;
+  };
+  out.res = await app._innerAnalyzeFile(scan, { name: 'm.zip' }, new ArrayBuffer(1));
+  return out;
+}
+
+test('a load that starts after the scan\'s gate and before its lend: no loan goes on the App, its readers take budgets of its own; the analysis is done once the gate is passed again', async () => {
+  const app = pageApp();
+  const screen = loadingScreen();
+  const scan = ownScan();
+  app._innerScanAlive = () => true;
+  assert.equal(await app._innerScanGate(scan), true);
+  let took = null;
+  let lentAt = null;
+  const o = await analysedFile(app, scan,
+    (n) => {
+      if (n !== 1) return;
+      // The load starts (a file opened: its reset of the App's budgets),
+      // its loading screen up until its reader has taken them.
+      app._resetNavStack();
+      screen.hidden = false;
+    },
+    (n) => {
+      if (n === 1) {
+        took = { archive: app._archiveBudget, decode: app._decodeBudget };
+        took.archive.decoded(5000);
+        took.decode.charge(3000);
+        setTimeout(() => { screen.hidden = true; }, 80);
+      } else if (lentAt === null) {
+        lentAt = screen.hidden;
+      }
+    });
+  assert.ok(o.res && !o.res.cut);
+  for (const k of ['archive', 'decode']) {
+    assert.equal(InnerFiles.lender(took[k]), took[k], k + ': the load\'s reader holds a budget of its own, not a loan');
+    assert.notEqual(took[k], k === 'archive' ? scan.budget : scan.decodeBudget, k);
+  }
+  // Not started while the load was under way; started once, after it.
+  assert.equal(o.tries, 2);
+  assert.equal(o.runs, 1);
+  assert.equal(lentAt, true);
+  // The scan's budgets: what its one analysis charged, nothing of the load's.
+  assert.equal(scan.budget.bytes, 100);
+  assert.equal(scan.decodeBudget.used, 10);
+  assert.equal(took.archive.bytes, 5000);
+  assert.equal(took.decode.used, 3000);
+  // The analysis over, the App holds what the load had.
+  assert.equal(app._archiveBudget, took.archive);
+  assert.equal(app._decodeBudget, took.decode);
+});
+
+test('a drill-down that starts after the scan\'s gate and before its lend: nothing lent; the scan stopped meanwhile analyses the file on resume', async () => {
+  const app = pageApp();
+  const screen = loadingScreen();
+  const scan = ownScan();
+  app._innerScanAlive = () => true;
+  assert.equal(await app._innerScanGate(scan), true);
+  const shown = { archive: app._archiveBudget, decode: app._decodeBudget };
+  let took = null;
+  const o = await analysedFile(app, scan,
+    () => {
+      app._innerLoansEnd(false);
+      screen.hidden = false;
+      // Its scan stopped while the file loads (the drilled-into file's
+      // scan comes first).
+      setTimeout(() => { scan.stopped = true; screen.hidden = true; }, 20);
+    },
+    () => { took = { archive: app._archiveBudget, decode: app._decodeBudget }; });
+  assert.equal(o.res, null);
+  assert.equal(o.runs, 0);
+  assert.equal(took.archive, shown.archive);
+  assert.equal(took.decode, shown.decode);
+  assert.equal(scan.budget.bytes, 0);
+  assert.equal(scan.decodeBudget.used, 0);
+});
+
+test('an undisturbed scan lends at once; refused, it lends again as soon as it has passed its gate, and analyses a file again only as often as loads started', async () => {
+  const app = pageApp();
+  loadingScreen();
+  const scan = ownScan();
+  app._innerScanAlive = () => true;
+  let gates = 0;
+  const gate = app._innerScanGate;
+  app._innerScanGate = function (s) { gates++; return gate.call(this, s); };
+  assert.equal(await app._innerScanGate(scan), true);
+  gates = 0;
+  const calm = await analysedFile(app, scan);
+  assert.deepEqual([calm.tries, calm.runs, gates], [1, 1, 0]);
+  for (const loads of [1, 3]) {
+    gates = 0;
+    const o = await analysedFile(app, scan, (n) => { if (n <= loads) app._resetNavStack(); });
+    assert.deepEqual([o.tries, o.runs, gates], [loads + 1, 1, loads], loads + ' loads');
+  }
+  // The Node build's file (`_analyseFile`), and a scan made by hand that
+  // never noted: they lend, whatever loads the App has seen.
+  const bare = ownScan();
+  app._resetNavStack();
+  const r = await routed(app, bare, () => { assert.equal(InnerFiles.lender(app._archiveBudget), bare.budget); });
+  assert.equal(r.cut, false);
+});
+
+test('every load\'s start is counted where loans are cut, a loan out or not', () => {
+  const app = pageApp();
+  const n0 = InnerScan.LOADS.get(app) || 0;
+  app._innerLoansEnd(true);
+  app._resetNavStack();
+  app._innerLoansEnd(false);
+  assert.equal(InnerScan.LOADS.get(app), n0 + 3);
+});

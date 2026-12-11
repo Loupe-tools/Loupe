@@ -351,3 +351,63 @@ test('a file opened while the scan is inside an analysis: the scan\'s budgets ar
     }
   });
 });
+
+test('a file opened while the scan reads a file it then analyses (after its gate, before its lend): its readers never take the scan\'s budgets; both files end as undisturbed', { timeout: 900000 }, async () => {
+  // The load starts while the scan reads one of its file's own files
+  // (the read hands the thread back): no loan is out for it to cut. Its
+  // reader takes the budgets it finds on the App once the scan has come to
+  // lend for the file it read, and the load is under way (its loading
+  // screen up) until its analysis is done. The scan lends only when no
+  // load has started since its gate, so what that reader takes is the
+  // load's own, archive and decode budget alike: the opened file reads as
+  // an undisturbed load of it, and the scan's file, shown again, ends as an
+  // undisturbed scan with its own budgets where that scan leaves them.
+  // Without that, the reader holds a loan of the scan's budgets, and the
+  // opened file's analysis and its scan's reads are charged to them.
+  await stopsThread(async (ask) => {
+    const vbs = VBS();
+    const B = Z.zip([['b1.vbs', vbs], ['b2.txt', 'notes b\n']]);
+    const A = Z.zip([['a1.txt', 'notes a\n'], ['B.zip', B]]);
+    const d1 = Buffer.from('notes d\n');
+    const D = C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(Buffer.concat([d1, Buffer.alloc(150000, 0x20), vbs]), 32768) }],
+      files: [{ name: 'd1.txt', size: d1.length, uoff: 0, folder: 0 }, { name: 'd2.dat', size: 150000, uoff: d1.length, folder: 0 },
+        { name: 'd3.vbs', size: vbs.length, uoff: d1.length + 150000, folder: 0 }] });
+    const root = ab(Z.zip([['A.zip', A], ['D.cab', D], ['e.txt', 'notes e\n']]));
+    const text = (i) => Buffer.from(Array.from({ length: 6000 }, (_, j) => 'meeting ' + i + ' line ' + j).join('\n'));
+    const parts = [0, 1, 2, 3, 4, 5].map(i => ['m' + i + '.txt', text(i)]);
+    let at = 0;
+    const all = Buffer.concat(parts.map(p => p[1]));
+    const others = [
+      ['ZIP', ab(Z.zip(parts))],
+      ['cabinet', ab(C.cab({ folders: [{ type: 1, blocks: C.mszipBlocks(all, 32768) }],
+        files: parts.map(([name, d]) => { const e = { name, size: d.length, uoff: at, folder: 0 }; at += d.length; return e; }) }))],
+    ];
+    const ref = await ask({ name: 'root.zip', bytes: root });
+    assert.ok(ref.ok, ref.error);
+    assert.equal(JSON.parse(ref.root).severity, 'critical');
+    assert.ok(ref.scanBudgets.bytes > 0 && ref.scanBudgets.decoded > 150000, JSON.stringify(ref.scanBudgets));
+    for (const [kind, other] of others) {
+      const alone = await ask({ name: 'other.zip', bytes: other });
+      assert.ok(alone.ok, alone.error);
+      assert.ok(kind === 'ZIP' ? alone.budgets.bytes > 100000 : alone.budgets.decoded > 100000, kind + ' ' + JSON.stringify(alone.budgets));
+      // The root's own three files, each read before it is analysed.
+      for (let k = 1; k <= 3; k++) {
+        const where = `${kind} opened during read ${k}`;
+        const r = await ask({ name: 'root.zip', bytes: root, other, plan: { how: 'pre', k } });
+        assert.ok(r.ok, where + ': ' + r.error);
+        assert.equal(r.preLent, false, where + ': the load\'s reader took a loan of the scan\'s budgets');
+        assert.ok(r.left && r.other && !r.otherError, where + ': ' + r.otherError);
+        assert.equal(r.other.state, 'done', where);
+        assert.deepEqual(r.other.budgets, alone.budgets, where);
+        assert.equal(r.other.root, alone.root, where);
+        assert.equal(r.state, 'done', where);
+        assert.equal(r.root, ref.root, where);
+        assert.deepEqual(r.spent, ref.spent, where);
+        assert.deepEqual(r.budgets, ref.budgets, where);
+        assert.deepEqual([r.scanBudgets.entries, r.scanBudgets.bytes], [ref.scanBudgets.entries, ref.scanBudgets.bytes], where);
+        assert.ok(r.scanBudgets.decoded >= ref.scanBudgets.decoded && r.scanBudgets.units >= ref.scanBudgets.units,
+          where + ': ' + JSON.stringify([r.scanBudgets, ref.scanBudgets]));
+      }
+    }
+  });
+});
