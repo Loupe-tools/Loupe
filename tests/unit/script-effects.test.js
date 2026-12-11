@@ -634,7 +634,7 @@ test('a member the model does not have on a built-in is not known, never undefin
     assert.deepEqual(run('eval("x=" + (' + e + '));').r.layers.map(l => l.text || l.code), [], e);
   }
   // Certainly absent from what the script made, or past a string's end.
-  for (const e of ['({}).foo', '(function () { }).foo', '"abc"[5]', '[1][3]']) assert.deepEqual(typeOf(e), ['x=undefined'], e);
+  for (const e of ['({}).foo', '(function () { }).foo', '"abc"[5]', '[1][3]', "''.twice", "['a', 'b'][1.5]", '(5).foo', 'Math.foo', '"tw" in Math']) assert.deepEqual(typeOf(e), [e === '"tw" in Math' ? 'x=boolean' : 'x=undefined'], e);
   // A member of one of them, read or written, is not a certain error:
   // the layer after it is read, as before.
   const layer = "eval(String.fromCharCode(118, 97, 114, 32, 109, 97, 114, 107, 101, 114, 32, 61, 32, 49, 59));";

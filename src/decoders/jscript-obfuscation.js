@@ -1374,6 +1374,27 @@ const JsEval = (() => {
   const INHERITED = new Set(['constructor', '__proto__', 'toString', 'toLocaleString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
     '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__']);
   const FN_OWN = new Set(['length', 'name', 'prototype', 'call', 'apply', 'bind', 'arguments', 'caller']);
+  // The names a JavaScript engine (ES2023, JScript, a browser's Annex B)
+  // gives what a string, an array, a number and `Math` inherit: one the
+  // model does not have is not known (`unhad`); any other name a value of
+  // the script's own is certainly without (`undefined`), unless the
+  // script wrote it there (`builtinChanged`).
+  const PROTO_NAMES = Object.freeze({
+    String: new Set(['at', 'charAt', 'charCodeAt', 'codePointAt', 'concat', 'endsWith', 'includes', 'indexOf', 'isWellFormed', 'lastIndexOf', 'localeCompare',
+      'match', 'matchAll', 'normalize', 'padEnd', 'padStart', 'repeat', 'replace', 'replaceAll', 'search', 'slice', 'split', 'startsWith', 'substring', 'substr',
+      'toLocaleLowerCase', 'toLocaleUpperCase', 'toLowerCase', 'toUpperCase', 'toWellFormed', 'trim', 'trimEnd', 'trimStart', 'trimLeft', 'trimRight',
+      'anchor', 'big', 'blink', 'bold', 'fixed', 'fontcolor', 'fontsize', 'italics', 'link', 'small', 'strike', 'sub', 'sup']),
+    Array: new Set(['at', 'concat', 'copyWithin', 'entries', 'every', 'fill', 'filter', 'find', 'findIndex', 'findLast', 'findLastIndex', 'flat', 'flatMap',
+      'forEach', 'group', 'groupToMap', 'includes', 'indexOf', 'join', 'keys', 'lastIndexOf', 'map', 'pop', 'push', 'reduce', 'reduceRight', 'reverse', 'shift',
+      'slice', 'some', 'sort', 'splice', 'toReversed', 'toSorted', 'toSpliced', 'unshift', 'values', 'with']),
+    Number: new Set(['toExponential', 'toFixed', 'toPrecision']),
+    Math: new Set(['abs', 'acos', 'acosh', 'asin', 'asinh', 'atan', 'atanh', 'atan2', 'cbrt', 'ceil', 'clz32', 'cos', 'cosh', 'exp', 'expm1', 'f16round', 'floor',
+      'fround', 'hypot', 'imul', 'log', 'log1p', 'log10', 'log2', 'max', 'min', 'pow', 'random', 'round', 'sign', 'sin', 'sinh', 'sqrt', 'sumPrecise', 'tan',
+      'tanh', 'trunc', 'E', 'LN10', 'LN2', 'LOG10E', 'LOG2E', 'PI', 'SQRT1_2', 'SQRT2']),
+  });
+  // A name of `kind`'s that the model may not have: not known.
+  const hadBy = (kind, key) => INHERITED.has(key) || PROTO_NAMES[kind].has(key) || /^Symbol\./.test(key);
+
   // Globals a JavaScript engine has, or a host of JScript, that the model
   // does not (`typeof Date`): not known, never 'undefined'.
   const STD_GLOBALS = new Set(['Date', 'Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError', 'JSON', 'Symbol',
@@ -3322,6 +3343,8 @@ const JsEval = (() => {
             if (args.anyLen) this.put(scope.vars, 'arguments', unk(LOST));
             else {
               const av = this.newArr(args.slice());
+              // (Its `callee` and `caller`, which an array has not.)
+              av.argsObj = true;
               // (Not in strict code: `arguments[i]` and the i-th parameter
               // are one place, `aliasWrite`.)
               if (!isStrict(fn.node) && !fn.params.notSimple && fn.params.length && args.length) { av.alias = { vars: scope.vars, params: fn.params, n: Math.min(args.length, fn.params.length) }; scope.vars.argsArr = av; }
@@ -4129,7 +4152,7 @@ const JsEval = (() => {
           if (this.platform && this.builtinChanged(key, protoKind(b))) fail();
           // (What every object inherits, a function's own names, a
           // built-in object's members: not followed.)
-          if ((isT(b, 'obj') || isT(b, 'fn')) && !b.p.has(key) && (INHERITED.has(key) || (isT(b, 'fn') && FN_OWN.has(key)) || b.builtin)) fail();
+          if ((isT(b, 'obj') || isT(b, 'fn')) && !b.p.has(key) && (INHERITED.has(key) || (isT(b, 'fn') && FN_OWN.has(key)) || (b.builtin && hadBy(b.builtin, key)))) fail();
           if (isT(b, 'obj') && !b.p.has(key) && inheritsNames(b)) fail();
           if (isT(b, 'obj') || isT(b, 'fn')) return b.p.has(key);
           // (An array: its items, not its holes; `length`; its own names.
@@ -4708,18 +4731,18 @@ const JsEval = (() => {
         if (key === 'length') return o.length;
         if (/^\d+$/.test(key)) return o[+key];
         if (STRING_METHODS.has(key)) return { t: 'native', name: key, fn: (t, a, n) => this.primOn(t, o, key, a, n), p: new Map(), extra: sizeOf(o) };
-        return unhad(node);
+        return hadBy('String', key) ? unhad(node) : undefined;
       }
       if (isT(o, 'arr')) {
         if (key === 'length') return o.a.length;
         if (/^\d+$/.test(key)) return o.a[+key];
         if (o.p && o.p.has(key)) return o.p.get(key);
         if (ARRAY_METHODS.has(key)) return { t: 'native', name: key, fn: (t, a, n) => this.primOn(t, o, key, a, n), p: new Map() };
-        return unhad(node);
+        return hadBy('Array', key) || (o.argsObj && (key === 'callee' || key === 'caller')) ? unhad(node) : undefined;
       }
       if (typeof o === 'number') {
         if (key === 'toString' || key === 'toFixed') return { t: 'native', name: key, fn: (t, a, n) => this.primMethod(o, key, a, n), p: new Map() };
-        return unhad(node);
+        return hadBy('Number', key) ? unhad(node) : undefined;
       }
       if (isT(o, 'fn') || isT(o, 'native')) {
         if (o.p.has(key)) { if (o.fixed && typeof o.fixed.get(key) === 'object') { this.accessorRun(o.fixed.get(key).get, o, [], this.engineNode); return unk(node); } return this.maybeRead(o, key, node); }
@@ -4768,7 +4791,7 @@ const JsEval = (() => {
         // (What every object inherits: there, but not followed here. A
         // built-in object's member the model does not have: not known.)
         if (INHERITED.has(key)) return unk(node);
-        if (o.builtin) return unhad(node);
+        if (o.builtin && hadBy(o.builtin, key)) return unhad(node);
         return undefined;
       }
       if (isT(o, 'host')) {
@@ -6249,7 +6272,7 @@ const JsEval = (() => {
         return self.newArr(out);
       }));
       g.set('Array', Array_);
-      const Math_ = { t: 'obj', p: new Map(), builtin: true };
+      const Math_ = { t: 'obj', p: new Map(), builtin: 'Math' };
       // (Numbers known within bounds, `ivOf`: a function that never goes
       // down gives the bounds of its value at each end; `abs` and `pow`
       // their own; the others, a value not known.)
