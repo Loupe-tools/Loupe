@@ -52,6 +52,7 @@ What waits is bytes, never a listing. In a nested container's turn its members a
 - Before it starts, what the thrown-away run's reads charged to the load's budgets is given back: the archive budget's bytes and entries, the decode budget and the clock it keeps (`InnerFiles.account`). It reads under the budgets an undisturbed scan has, however often it starts again.
 - Each read is counted through a lane of the budget (`lane()`), which counts only what the budget took. Nothing another run, a drill-down's own scan or another load charged is given back, nor anything charged before a reset.
 - For each analysis the scan puts loans of its budgets on the App (`loan()`), never the budgets. A file opened or drilled into meanwhile cuts them (`_innerLoansEnd`): it gets budgets of its own, and the file under analysis is analysed again.
+- The scan lends only if no load has started since it last passed its gate. A file opened while it reads the next file to analyse finds no loan; that analysis is not started and is done again, as if cut (`_innerLend`).
 - Either way, a file left and come back to ends with the result of an undisturbed scan.
 - A stopped run still finishing a file starts no worker job, and a new run of the same scan waits for it (`InnerScan.RUNS`).
 
