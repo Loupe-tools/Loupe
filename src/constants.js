@@ -67,10 +67,10 @@ const PARSER_LIMITS = Object.freeze({
   //     in full, and extraction stops here, the members not reached
   //     marked 'limit' (ArchiveBudget.decoded).
   //
-  // Reset by `App._handleFiles` (top-level load entry only — drill-
-  // downs intentionally do NOT reset, so the recursion shares a
-  // single budget). Threaded through `App._archiveBudget` for every
-  // wired-in archive renderer.
+  // A new budget for each top-level load (drill-downs intentionally
+  // share it, so the recursion shares a single budget; a hidden
+  // workspace view keeps its own: `App._loadBudgetsHold`). Threaded
+  // through `App._archiveBudget` for every wired-in archive renderer.
   MAX_AGGREGATE_ENTRIES:           50_000,
   MAX_AGGREGATE_DECOMPRESSED_BYTES: 256 * 1024 * 1024,
 
@@ -81,7 +81,7 @@ const PARSER_LIMITS = Object.freeze({
   //                       that reaches past it.
   //   DECODE_LOAD_BYTES   decoded output per top-level load, shared by every
   //                       codec call in it (kept or skipped through):
-  //                       `App._decodeBudget`, reset where `_archiveBudget`
+  //                       `App._decodeBudget`, made where `_archiveBudget`
   //                       is, one per contents scan.
   DECODE_MAX_WINDOW:               128 * 1024 * 1024,
   DECODE_LOAD_BYTES:               1024 * 1024 * 1024,
