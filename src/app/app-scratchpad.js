@@ -320,10 +320,22 @@ extendApp({
   // The input replaced whole (a file loaded, a paste on the page): undo
   // puts the one it replaced back.
   _scratchSetInput(s, value) {
-    this._scratchMark(s, 'replace the input', { input: true, about: null, at: -1 });
+    // The same input again changes nothing: no entry, and redo stays.
+    if (!this._scratchSameValue(s.recipe.input, value)) this._scratchMark(s, 'replace the input', { input: true, about: null, at: -1 });
     s.recipe.input = value;
     this._scratchFillInput(s);
     this._scratchRun(s, 0);
+  },
+
+  // Two values of the recipe hold the same text, or the same bytes.
+  _scratchSameValue(a, b) {
+    if (a === b) return true;
+    if (!a || !b || ScratchOps.isBytes(a) !== ScratchOps.isBytes(b)) return false;
+    if (!ScratchOps.isBytes(a)) return a.text === b.text && !!a.latin1 === !!b.latin1;
+    const x = a.bytes, y = b.bytes;
+    if (x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
   },
 
   // ── Running ───────────────────────────────────────────────────────────
@@ -1337,6 +1349,7 @@ extendApp({
     on.checked = st.enabled;
     on.title = 'Turn this step off (it passes its input on)';
     on.addEventListener('change', () => {
+      if (on.checked === (st.enabled !== false)) return;
       const i = this._scratchIndex(s, st);
       this._scratchMark(s, 'turn ' + (on.checked ? 'on' : 'off') + ' step ' + (i + 1) + ', ' + this._scratchOpLabel(st.op), { about: st.id, at: i });
       st.enabled = on.checked;
@@ -1422,6 +1435,11 @@ extendApp({
     // focus or another change is recorded.
     const burst = 'p:' + st.id + ':' + p.key;
     const changed = (value, delay) => {
+      // A value it already has (the field's own undo after the recipe's
+      // wrote it fires `input` with it) changes nothing: no entry, and
+      // redo stays.
+      const was = st.params[p.key];
+      if (p.type === 'check' ? !!was === !!value : p.type === 'select' ? String(was) === String(value) : was === value) return;
       const i = this._scratchIndex(s, st);
       this._scratchMark(s, 'change ' + (p.label || p.key).toLowerCase() + ' of step ' + (i + 1) + ', ' + this._scratchOpLabel(st.op),
         { about: st.id, at: i, burst: p.type === 'text' || p.type === 'number' ? burst : null });
@@ -2038,7 +2056,10 @@ extendApp({
     }
     let msg = (redo ? 'Redone: ' : 'Undone: ') + done.label + '.';
     if (!done.kept) {
-      msg += ' It is too large to keep for ' + (redo ? 'undo' : 'redo') + '.';
+      // What went with it: the entries behind it, on its own side.
+      const n = done.lost || 0;
+      msg += ' It is too large to keep for ' + (redo ? 'undo' : 'redo') + ': it cannot be ' + (redo ? 'undone' : 'redone') +
+        (n ? ', nor can the ' + (n === 1 ? 'change ' : n + ' changes ') + (redo ? 'before' : 'after') + ' it' : '') + '.';
       this._toast(msg, 'info');
     }
     this._scratchStatus(s, msg);
@@ -2110,10 +2131,42 @@ extendApp({
     return !/^(?:checkbox|radio|button|submit|reset|file|range|color|image)$/i.test(el.type || '');
   },
 
+  // The browser's own undo or redo key (Ctrl or Cmd with Z, Shift or not;
+  // Ctrl+Y), whichever platform this is.
+  _scratchNativeUndoKey(e) {
+    if (e.altKey || e.ctrlKey === e.metaKey) return false;
+    const k = (e.key || '').toLowerCase();
+    return k === 'z' || (k === 'y' && e.ctrlKey && !e.shiftKey);
+  },
+
+  // A field whose own undo the browser's undo key is: a text area or a
+  // text input that can be typed in, an editable element. (The browser
+  // keeps one undo list for the page: in a read-only field the key would
+  // undo typing elsewhere.)
+  _scratchIsTextField(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    return el.tagName !== 'SELECT' && !el.readOnly && !el.disabled && this._scratchIsField(el);
+  },
+
   _scratchKey(s, e) {
     if (this._scratchCurrent !== s || !s.root || !s.root.isConnected || e.defaultPrevented) return;
     if (e.isComposing || e.keyCode === 229) return;
     const a = document.activeElement;
+    // While the scratchpad is shown, the browser's own undo acts only on
+    // the text field that has focus: with focus anywhere else (a page
+    // control, under a dialog or a menu, the body) it would undo typing
+    // in a field of the scratchpad behind it. An undo key the scratchpad
+    // does not take below is stopped here, at the end of this call.
+    const stopUndo = this._scratchNativeUndoKey(e) && !this._scratchIsTextField(a);
+    try {
+      this._scratchKeyAct(s, e, a);
+    } finally {
+      if (stopUndo && !e.defaultPrevented) e.preventDefault();
+    }
+  },
+
+  _scratchKeyAct(s, e, a) {
     const inside = !!a && s.root.contains(a);
     if (!inside && a && a !== document.body && a !== document.documentElement) return;
     const field = inside && this._scratchIsField(a);

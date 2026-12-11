@@ -682,7 +682,10 @@ const ScratchRecipe = (() => {
   // oldest entries go. An entry that does not fit alone is not kept, and
   // then neither is any entry before it (undoing one of them would undo
   // the change that was not kept with it): `record` says so (`kept:
-  // false`), and the change is made all the same.
+  // false`), and the change is made all the same. An undo or a redo
+  // whose own entry cannot be kept drops it and the entries behind it on
+  // its side (they cannot be reached without it), never one of the other
+  // side, and says how many (`kept: false`, `lost`; see `step`).
   //
   // A burst (`opts.burst`, a key such as one field of one step): changes
   // recorded one after another with the same key make one entry, the
@@ -812,8 +815,15 @@ const ScratchRecipe = (() => {
   // Move the newest entry of `from` to `to`, by way of the recipe: the
   // entry's steps go into the recipe and the recipe's steps, as they
   // were, become the entry pushed on `to`. Returns null when `from` is
-  // empty, else { label, about, at, input, kept } (`kept` false: the
-  // entry pushed on `to` did not fit, and `to` is empty).
+  // empty, else { label, about, at, input, kept, lost } (`kept` false:
+  // the entry for `to` could not be kept, and neither could the `lost`
+  // entries of `to` behind it, which cannot be reached without it).
+  //
+  // Room is made only for an entry that is kept. The entry is kept when
+  // it fits beside every entry of `future` (on an undo, the redo entries
+  // behind it; on a redo, the other side), and then the oldest entries
+  // of `past` go, as for `record`, until the bounds hold. Otherwise it
+  // goes with all of `to`, and nothing of `from` goes.
   function step(h, recipe, from, to) {
     h.burst = null;
     const e = from.pop();
@@ -826,22 +836,22 @@ const ScratchRecipe = (() => {
       back = null;
     }
     restore(recipe, e);
-    const out = { label: e.label, about: e.about, at: e.at, input: 'input' in e, kept: true };
-    if (back) {
+    const out = { label: e.label, about: e.about, at: e.at, input: 'input' in e, kept: true, lost: 0 };
+    const max = HISTORY_BYTES();
+    let fixed = back ? back.bytes : 0;
+    for (const x of h.future) fixed += x.bytes;
+    if (back && fixed <= max && h.future.length + 1 <= HISTORY_MAX) {
       to.push(back);
       h.bytes += back.bytes;
-      // Room is made in `past`, the oldest first.
-      if (to === h.past) {
-        const max = HISTORY_BYTES();
-        while ((h.bytes > max || total(h) > HISTORY_MAX) && h.past.length > 1) h.bytes -= h.past.shift().bytes;
-      } else trim(h);
+      // Only entries of `past` below `back` go: what is left fits.
+      const keep = to === h.past ? 1 : 0;
+      while ((h.bytes > max || total(h) > HISTORY_MAX) && h.past.length > keep) h.bytes -= h.past.shift().bytes;
+      return out;
     }
-    if (!back || h.bytes > HISTORY_BYTES() || total(h) > HISTORY_MAX) {
-      if (back && to.length) h.bytes -= to.pop().bytes;
-      for (const x of to) h.bytes -= x.bytes;
-      to.length = 0;
-      out.kept = false;
-    }
+    out.kept = false;
+    out.lost = to.length;
+    for (const x of to) h.bytes -= x.bytes;
+    to.length = 0;
     return out;
   }
 

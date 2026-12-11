@@ -1336,6 +1336,134 @@ test.describe('scratchpad: keys and undo', () => {
     expect(await stepText(page, 2)).toBe('Fed cba');
   });
 
+  test('a change that changes nothing makes no entry: the field\'s own Ctrl+Z after an undo wrote it leaves redo', async ({ page }) => {
+    await openScratchpad(page);
+    await page.evaluate(() => { const app = (window as any).app; app._scratchSetInput(app._scratchCurrent, { text: 'hello world abcd' }); });
+    await settle(page);
+    await addStep(page, 'find and replace');
+    const hist = () => page.evaluate(() => { const h = (window as any).app._scratchCurrent.hist; return [h.past.length, h.future.length]; });
+    const find = steps(page).nth(0).locator('.sp-param-text input').first();
+    await find.click();
+    await page.keyboard.type('abc');
+    await settle(page);
+    await page.keyboard.press('Escape');
+    // The recipe's undo writes the field.
+    await page.keyboard.press('Control+z');
+    await settle(page);
+    expect(await find.inputValue()).toBe('');
+    const [past, future] = await hist();
+    expect(future).toBe(1);
+    // Back in the field, its own undo: the browser fires `input` with the
+    // value the field already has.
+    await page.keyboard.press('Enter');
+    await expect(find).toBeFocused();
+    await page.keyboard.press('Control+z');
+    await settle(page);
+    expect(await find.inputValue()).toBe('');
+    expect(await hist()).toEqual([past, future]);
+    // A parameter's `input`, a select's and a toggle's `change` with the
+    // value they have: nothing either.
+    await page.evaluate(() => {
+      const card = document.querySelectorAll('#scratch-root .sp-step')[0];
+      card.querySelector('.sp-param-text input')!.dispatchEvent(new Event('input', { bubbles: true }));
+      card.querySelectorAll('.sp-params input[type="checkbox"]').forEach(el => el.dispatchEvent(new Event('change', { bubbles: true })));
+      card.querySelector('.sp-toggle input')!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await settle(page);
+    expect(await hist()).toEqual([past, future]);
+    // The same input again (a file loaded twice): nothing.
+    await page.evaluate(() => { const app = (window as any).app; app._scratchSetInput(app._scratchCurrent, { text: 'hello world abcd' }); });
+    await settle(page);
+    expect(await hist()).toEqual([past, future]);
+    // Redo is still there and brings the typing back.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+y');
+    await settle(page);
+    expect(await find.inputValue()).toBe('abc');
+  });
+
+  test('while the scratchpad is shown, an undo key it does not take never undoes typing in its fields', async ({ page }) => {
+    await openScratchpad(page);
+    await page.evaluate(() => {
+      const app = (window as any).app, s = app._scratchCurrent;
+      app._scratchSetInput(s, { text: 'hello world' });
+      app._scratchAddStep(s, 'replace', { find: 'o', with: '0' });
+      app._scratchAddStep(s, 'case', { to: 'upper' });
+    });
+    await settle(page);
+    const withF = steps(page).nth(0).locator('.sp-param-text input').nth(1);
+    await withF.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type('OO');
+    const input = page.locator('#scratch-root .sp-input-card textarea');
+    await input.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' typed');
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await settle(page);
+    const seen = () => page.evaluate(() => {
+      const s = (window as any).app._scratchCurrent;
+      return JSON.stringify([s.recipe.input.text, s.recipe.steps.map((x: any) => x.params), s.hist.past.length, s.hist.future.length,
+        Array.from(document.querySelectorAll('#scratch-root textarea, #scratch-root .sp-param-text input'), el => (el as HTMLInputElement).value)]);
+    });
+    const before = await seen();
+    expect(before).toContain('hello world typed');
+    expect(before).toContain('0OO');
+    // A listener after the scratchpad's sees whether the key was stopped.
+    await page.evaluate(() => {
+      (window as any).__stopped = [];
+      window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && /^[yz]$/i.test(e.key)) (window as any).__stopped.push(e.defaultPrevented); });
+    });
+    const press = async (keys: string[]) => {
+      for (const k of keys) await page.keyboard.press(k);
+      await settle(page);
+      return page.evaluate(() => (window as any).__stopped.splice(0));
+    };
+    const keys = ['Control+z', 'Control+z', 'Control+Shift+z', 'Control+y', 'Control+z'];
+    // Focus on a page control outside the scratchpad.
+    await page.evaluate(() => (document.getElementById('btn-open') as HTMLElement).focus());
+    expect(await press(keys)).toEqual(keys.map(() => true));
+    expect(await seen()).toBe(before);
+    // Under the Settings dialog, focus on the body.
+    await page.evaluate(() => { (window as any).app._openSettingsDialog('settings'); (document.activeElement as HTMLElement).blur(); });
+    expect(await press(keys)).toEqual(keys.map(() => true));
+    expect(await seen()).toBe(before);
+    await page.evaluate(() => (window as any).app._closeSettingsDialog());
+    // Under the Open menu.
+    await page.click('#btn-open');
+    expect(await press(keys)).toEqual(keys.map(() => true));
+    expect(await seen()).toBe(before);
+    await page.keyboard.press('Escape');
+    // With the Mac helper on, Ctrl+Z on a card is not the scratchpad's.
+    await page.evaluate(() => { (window as any).app._scratchIsMac = () => true; });
+    await steps(page).nth(1).focus();
+    expect(await press(keys)).toEqual(keys.map(() => true));
+    expect(await seen()).toBe(before);
+    await page.evaluate(() => { (window as any).app._scratchIsMac = () => false; });
+    // A read-only field has no undo of its own: the browser's would undo
+    // the typing behind it.
+    await page.evaluate(() => {
+      const ro = document.createElement('input');
+      ro.id = 'outside-ro';
+      ro.readOnly = true;
+      ro.value = 'ro';
+      document.body.appendChild(ro);
+      ro.focus();
+    });
+    expect(await press(keys)).toEqual(keys.map(() => true));
+    expect(await seen()).toBe(before);
+    // In a text field outside the scratchpad, the key is that field's.
+    await page.evaluate(() => {
+      const box = document.createElement('input');
+      box.id = 'outside-box';
+      document.body.appendChild(box);
+    });
+    await page.locator('#outside-box').click();
+    await page.keyboard.type('xyz');
+    expect(await press(['Control+z'])).toEqual([false]);
+    expect(await page.locator('#outside-box').inputValue()).not.toBe('xyz');
+  });
+
   test('Esc in a field focuses its card and Enter goes back in; Enter on a card goes to its first field', async ({ page }) => {
     await threeSteps(page);
     const ta = steps(page).nth(2).locator('.sp-out textarea');

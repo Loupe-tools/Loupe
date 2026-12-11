@@ -287,6 +287,113 @@ test('bounds: undo makes room for its redo entry; one that cannot fit empties re
   checkCount(h2);
 });
 
+// An undo or redo whose own entry cannot be kept costs nothing that fits:
+// it drops that entry and those behind it on its side, never an entry of
+// the other side, and says how many went.
+test('bounds: an undo whose redo entry cannot be kept keeps every undo entry', () => {
+  const M = 1024 * 1024;
+  const r = recipe('hello', [{ op: 'reverse' }, { op: 'case', params: { to: 'upper' } }]);
+  const h = R.history();
+  const s0 = state(r);
+  R.record(h, r, 'turn off step 1'); r.steps[0].enabled = false;
+  const s1 = state(r);
+  R.record(h, r, 'remove step 2', { about: r.steps[1].id, at: 1 }); R.removeStep(r, r.steps[1].id);
+  const s2 = state(r);
+  // Two inputs of 17 M characters (34 MiB as counted) loaded one after
+  // the other: the second load's entry holds the first.
+  R.record(h, r, 'replace the input', { input: true }); r.input = T('a'.repeat(17 * M));
+  R.record(h, r, 'replace the input', { input: true }); r.input = T('b'.repeat(17 * M));
+  assert.equal(h.past.length, 4);
+  checkCount(h);
+  const u1 = R.undo(h, r);
+  assert.equal(u1.kept, true);
+  assert.equal(h.future.length, 1);
+  // Its redo entry (the first input) does not fit beside the one for
+  // the second: both go, and the undo says one more went with it.
+  const u2 = R.undo(h, r);
+  assert.equal(u2.kept, false);
+  assert.deepEqual(Array.from(h.past, e => e.label), ['turn off step 1', 'remove step 2'], 'the undo entries that fit stay');
+  assert.equal(u2.lost, 1);
+  assert.equal(r.input.text, 'hello');
+  assert.equal(h.future.length, 0);
+  checkCount(h);
+  assert.deepEqual(state(r), s2);
+  R.undo(h, r);
+  assert.deepEqual(state(r), s1, 'the removed step comes back');
+  R.undo(h, r);
+  assert.deepEqual(state(r), s0);
+  checkCount(h);
+
+  // A redo entry over the budget alone (an input of 65 MiB): it goes,
+  // nothing else does.
+  const r2 = recipe('hello', [{ op: 'reverse' }]);
+  const h2 = R.history();
+  for (let i = 0; i < 5; i++) { R.record(h2, r2, 'add ' + i); R.addStep(r2, 'reverse', {}); }
+  R.record(h2, r2, 'replace the input', { input: true });
+  r2.input = O.bytes(new Uint8Array(65 * M));
+  const u3 = R.undo(h2, r2);
+  assert.equal(u3.kept, false);
+  assert.equal(h2.past.length, 5);
+  assert.equal(u3.lost, 0);
+  assert.equal(h2.future.length, 0);
+  checkCount(h2);
+  for (let i = 4; i >= 0; i--) assert.equal(R.undo(h2, r2).label, 'add ' + i);
+  assert.equal(r2.steps.length, 1);
+});
+
+test('bounds: a redo whose undo entry cannot be kept keeps every redo entry', () => {
+  const M = 1024 * 1024;
+  const r = recipe('hello', [{ op: 'reverse' }]);
+  const h = R.history();
+  R.record(h, r, 'add step 2'); R.addStep(r, 'case', { to: 'upper' });
+  R.record(h, r, 'add step 3'); R.addStep(r, 'reverse', {});
+  // Inputs of 15 M characters (30 MiB as counted), then a small one.
+  const A = T('a'.repeat(15 * M)), B = T('b'.repeat(15 * M)), C = T('c');
+  for (const v of [A, B, C]) { R.record(h, r, 'replace the input', { input: true }); r.input = v; }
+  checkCount(h);
+  for (let i = 0; i < 3; i++) assert.equal(R.undo(h, r).kept, true);
+  assert.equal(r.input.text, 'hello');
+  assert.equal(h.past.length, 2);
+  assert.equal(h.future.length, 3);
+  checkCount(h);
+  // Typing in the input makes no entry: 18 M characters typed, then a
+  // redo. Its undo entry (holding what was typed) does not fit beside
+  // the redo entries that are left: it goes, and so do the undo entries
+  // below it, which cannot be reached without it; the redo entries stay.
+  r.input = T('t'.repeat(18 * M));
+  const d1 = R.redo(h, r);
+  assert.equal(d1.kept, false);
+  assert.equal(d1.lost, 2);
+  assert.equal(r.input, A);
+  assert.equal(h.past.length, 0);
+  assert.equal(h.future.length, 2);
+  checkCount(h);
+  // The redo entries are all there.
+  assert.equal(R.redo(h, r).kept, true);
+  assert.equal(r.input, B);
+  assert.equal(R.redo(h, r).kept, true);
+  assert.equal(r.input, C);
+  assert.equal(r.steps.length, 3);
+  checkCount(h);
+
+  // An undo entry over the budget alone: it goes with the undo entries.
+  const r2 = recipe('hello', [{ op: 'reverse' }]);
+  const h2 = R.history();
+  R.record(h2, r2, 'add'); R.addStep(r2, 'reverse', {});
+  R.record(h2, r2, 'replace the input', { input: true }); r2.input = T('x');
+  R.record(h2, r2, 'add again'); R.addStep(r2, 'reverse', {});
+  R.undo(h2, r2); R.undo(h2, r2);
+  r2.input = O.bytes(new Uint8Array(65 * M));
+  const d2 = R.redo(h2, r2);
+  assert.equal(d2.kept, false);
+  assert.equal(d2.lost, 1);
+  assert.equal(h2.past.length, 0);
+  assert.equal(h2.future.length, 1);
+  assert.equal(R.redo(h2, r2).label, 'add again');
+  assert.equal(r2.steps.length, 3);
+  checkCount(h2);
+});
+
 test('a burst of changes to one field is one entry; anything else ends it', () => {
   const r = recipe('abc', [{ op: 'xor', params: { key: '' } }, { op: 'reverse' }]);
   const h = R.history();

@@ -60,6 +60,7 @@ These bound one contents scan, containers inside containers included.
 
 - A decompression step is also under `MAX_UNCOMPRESSED`, and the decoder pass of **Auto** under its 60 s deadline.
 - The undo history also keeps at most 100 entries. Past either bound the oldest go; a change whose own entry is over the budget empties the history and says it cannot be undone.
+- An undo or redo whose own entry does not fit drops it and the entries behind it, never those of the other side, and says how many went.
 - [Scratchpad](../features/scratchpad.md) says what it never does (run the text, store it) and how it refuses a slow regular expression.
 
 ## MCP server
