@@ -146,9 +146,10 @@ class IsoRenderer {
 
     if (entries && entries.files) {
       const files = entries.files.filter(e => !e.dir);
-      // Files are stored uncompressed, so reading one is a slice.
-      f._innerFiles = files.filter(e => e.size > 0).map(e =>
-        InnerFiles.entry(e.path || e.name, e.size, () => this._extractFile(bytes, e)));
+      // Files are stored uncompressed, so reading one is a slice: the
+      // contents scan reads them code first (`InnerFiles.rankCode`).
+      f._innerFiles = InnerFiles.rankCode(files.filter(e => e.size > 0).map(e =>
+        InnerFiles.entry(e.path || e.name, e.size, () => this._extractFile(bytes, e))));
       const dangerous = files.filter(e => IsoRenderer.EXEC_EXTS.has(e.name.split('.').pop().toLowerCase()));
 
       if (dangerous.length) {

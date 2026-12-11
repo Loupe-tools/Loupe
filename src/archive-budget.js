@@ -40,6 +40,15 @@
 //   * `decoded(n)` — `n` bytes were decoded to extract members. False once
 //     the decoded bytes pass the cap (`bytesLeft` is then 0); `decodedReason`
 //     says so. Does not latch `reason`.
+//   * `lane()` — a budget that charges this one and counts what this one
+//     took through it, nothing it refused (a reader's, to say what one
+//     read charged).
+//   * `giveBack({ entries, bytes, latch })` — what a thrown-away run of
+//     the contents scan charged, given back (`epoch` counts resets).
+//   * `loan()` — this budget, to be held by a reader that must never
+//     reset or keep it: charged and read as this one is until it is
+//     `cut()`, then a budget of its own (the contents scan's, put on the
+//     App for one analysis: src/app/app-inner-scan.js).
 //   * `bytesLeft` (getter) — decoded bytes still allowed.
 //   * `exhausted` (getter) — boolean.
 //   * `reason`    (getter) — string; empty when not exhausted.
@@ -66,16 +75,59 @@
 // ════════════════════════════════════════════════════════════════════════════
 
 class ArchiveBudget {
-  constructor() {
+  /** `parent`: a lane (`lane()`), which charges the parent. */
+  constructor(parent) {
     this._entries = 0;
     this._bytes = 0;
     this._reason = '';
+    this.parent = parent instanceof ArchiveBudget ? parent : null;
+    // How many times a charge latched `reason` (`consume`; a lane's,
+    // through it), given back with what it charged.
+    this.latched = 0;
+    this._resets = 0;
   }
+
+  // Goes up with each reset of this budget or of one it charges: what was
+  // charged before one is not given back after it (`giveBack`,
+  // InnerFiles.account).
+  get epoch() { return this._resets + (this.parent ? this.parent.epoch : 0); }
 
   reset() {
     this._entries = 0;
     this._bytes = 0;
     this._reason = '';
+    this._resets++;
+  }
+
+  // A lane: a budget that charges this one exactly as a charge of this
+  // one would (the same caps, what is left, the same words), and counts
+  // in its own `entries` and `bytes` what went through it, so a reader can
+  // say what one read of a member charged (InnerFiles.counted).
+  lane() { return new ArchiveBudget(this); }
+
+  // A loan: this budget as a holder sees it, the same in all it reads and
+  // charges (its entries, bytes, epoch, what it says), until `cut()`: from
+  // then on a budget of its own, holding what this one had spent at the
+  // cut, so whatever still draws on it is bounded as it was, and nothing
+  // charged or reset through it reaches this one again. A reset of a loan
+  // cuts it first.
+  loan() { return new ArchiveBudgetLoan(this); }
+
+  // Lent: the budget a loan stands for, until it is cut (else null).
+  get lent() { return null; }
+
+  // `d.entries` and `d.bytes` that were charged here are given back: the
+  // contents scan's run that charged them was thrown away, and a run that
+  // starts again charges them again (src/app/app-inner-scan.js). Never
+  // below nothing. A cap latched (`reason`) stays, unless one of those
+  // charges latched it (`d.latch`): the next row is then measured again.
+  giveBack(d) {
+    if (!d) return;
+    const e = Number.isFinite(d.entries) && d.entries > 0 ? d.entries : 0;
+    const b = Number.isFinite(d.bytes) && d.bytes > 0 ? d.bytes : 0;
+    this._entries = Math.max(0, this._entries - e);
+    this._bytes = Math.max(0, this._bytes - b);
+    if (Number.isFinite(d.latch) && d.latch > 0) this._reason = '';
   }
 
   /**
@@ -91,6 +143,15 @@ class ArchiveBudget {
    *                                  row.
    */
   consume(entries, bytes) {
+    if (this.parent) {
+      // What the parent took, which is nothing once its cap is latched.
+      const p = this.parent, e0 = p.entries, b0 = p.bytes, l0 = p.latched;
+      const ok = p.consume(entries, bytes);
+      this._entries += Math.max(0, p.entries - e0);
+      this._bytes += Math.max(0, p.bytes - b0);
+      this.latched += Math.max(0, p.latched - l0);
+      return ok;
+    }
     if (this._reason) return false;       // already exhausted — short-circuit.
     const e = (entries | 0) > 0 ? (entries | 0) : 0;
     const b = Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
@@ -106,6 +167,7 @@ class ArchiveBudget {
     this._bytes   += b;
 
     if (this._entries > capE) {
+      this.latched++;
       this._reason =
         `Aggregate archive-entry budget exhausted at ${String(capE).replace(/\B(?=(\d{3})+(?!\d))/g, ',')} entries — ` +
         `further nested-archive rows skipped to bound memory.`;
@@ -115,6 +177,7 @@ class ArchiveBudget {
     // row that brings bytes of its own trips this cap.
     if (b > 0 && this._bytes > capB) {
       const mib = Math.round(capB / (1024 * 1024));
+      this.latched++;
       this._reason =
         `Aggregate decompressed-bytes budget exhausted at ${mib} MiB — ` +
         `further nested-archive rows skipped to bound memory.`;
@@ -130,6 +193,12 @@ class ArchiveBudget {
    * @returns {boolean} false once the decoded bytes are past the cap.
    */
   decoded(n) {
+    if (this.parent) {
+      const p = this.parent, b0 = p.bytes;
+      const ok = p.decoded(n);
+      this._bytes += Math.max(0, p.bytes - b0);
+      return ok;
+    }
     const b = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
     this._bytes += b;
     return this._bytes <= ArchiveBudget._byteCap();
@@ -140,16 +209,71 @@ class ArchiveBudget {
     return limits.MAX_AGGREGATE_DECOMPRESSED_BYTES || (256 * 1024 * 1024);
   }
 
-  get bytesLeft() { return Math.max(0, ArchiveBudget._byteCap() - this._bytes); }
+  get bytesLeft() { return this.parent ? this.parent.bytesLeft : Math.max(0, ArchiveBudget._byteCap() - this._bytes); }
   get decodedReason() {
+    if (this.parent) return this.parent.decodedReason;
     if (this.bytesLeft > 0) return '';
     return `the archive budget of ${Math.round(ArchiveBudget._byteCap() / (1024 * 1024))} MiB decoded for the opened file and everything in it is spent`;
   }
 
-  get exhausted() { return !!this._reason; }
-  get reason()    { return this._reason; }
+  // What it has spent, and that again: a file of the contents scan whose
+  // analysis a stop cut short is analysed again, on resume, under what
+  // the budget had left before it (src/app/app-inner-scan.js).
+  snapshot() { return { entries: this._entries, bytes: this._bytes, reason: this._reason }; }
+  restore(s) {
+    if (!s) return;
+    this._entries = s.entries;
+    this._bytes = s.bytes;
+    this._reason = s.reason;
+  }
+
+  get exhausted() { return this.parent ? this.parent.exhausted : !!this._reason; }
+  get reason()    { return this.parent ? this.parent.reason : this._reason; }
   get entries()   { return this._entries; }
   get bytes()     { return this._bytes; }
+}
+
+// `ArchiveBudget.loan()`. Every field the class keeps is read and written
+// on the budget it stands for (`_to`), so every method of the class acts
+// on that budget, exactly; `cut()` swaps `_to` for a copy of it.
+class ArchiveBudgetLoan extends ArchiveBudget {
+  constructor(to) {
+    super();
+    this._to = to;
+    this._cut = false;
+  }
+
+  get lent() { return this._cut ? null : this._to; }
+  get isCut() { return this._cut; }
+
+  cut() {
+    if (this._cut) return;
+    let top = this._to;
+    while (top.parent) top = top.parent;
+    const c = new ArchiveBudget();
+    c._entries = top._entries;
+    c._bytes = top._bytes;
+    c._reason = top._reason;
+    c.latched = top.latched;
+    // Past every epoch it was seen at: nothing charged through it before
+    // the cut is given back to it after.
+    c._resets = this._to.epoch + 1;
+    this._to = c;
+    this._cut = true;
+  }
+
+  reset() {
+    this.cut();
+    this._to.reset();
+  }
+}
+for (const k of ['_entries', '_bytes', '_reason', 'parent', 'latched', '_resets']) {
+  // The base constructor's own writes come before `_to` is set: dropped.
+  Object.defineProperty(ArchiveBudgetLoan.prototype, k, {
+    get() { return this._to ? this._to[k] : undefined; },
+    set(v) { if (this._to) this._to[k] = v; },
+    configurable: true,
+  });
 }
 
 // Browser-side global so renderers can read `app._archiveBudget` without an

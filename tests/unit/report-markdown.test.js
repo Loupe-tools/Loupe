@@ -513,12 +513,16 @@ test('"nothing found" is never said over a finding anywhere in the tree, or over
       assert.doesNotMatch(md, /\*\*LOW \(nothing found\)\*\* PDF|^- \*\*LOW \(nothing found\)\*\* .*`\/`$/m);
     }
   }
-  // A scan that stopped at its limit, nothing found in what it analysed.
+  // A scan that stopped at its limit below the file's own files, nothing
+  // found in what it analysed: not fully read, as at its own level.
   const many = Object.assign({ risk: 'low', externalRefs: [], interestingStrings: [] }, inner([member('a.txt', { risk: 'low', externalRefs: [], interestingStrings: [] })]));
   many.inner.limit = 'files';
   const r2 = LoupeReport.build({ findings: many, name: 'many.zip', format: { id: 'zip' } });
   const md2 = MD.render(r2, {});
-  assert.match(md2, /\*\*Why:\*\* nothing Loupe checks for was found in what it analysed, but not all of it was analysed: the contents scan stopped at its files limit\./);
+  assert.match(md2, /\*\*Why:\*\* nothing Loupe checks for was found in what it could read, but it could not read all of this file:/);
+  assert.match(md2, /files further inside were not analysed \(the contents scan stops after 300 files\)/);
+  assert.match(md2, /^- \*\*LOW \(not fully read\)\*\* ZIP Archive `many\.zip` `\/`$/m);
+  assert.match(md2, /Not all of it was analysed: the contents scan stopped at its files limit\./);
   assert.deepEqual(nothingFoundProblems(r2, md2), []);
 });
 

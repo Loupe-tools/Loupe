@@ -332,8 +332,8 @@
     // tier, raised by any YARA hit or decoded payload. Rows that came from
     // those are listed with the renderer's own reasons.
     const verdict = (typeof Verdict !== 'undefined') ? Verdict.compute(findings) : null;
-    const range = _GAUGE_RANGE[verdict ? verdict.tier : findings.risk] || [0, 100];
-    risk = Math.min(range[1], Math.max(range[0], risk));
+    const gaugeRaw = risk;
+    risk = gauge(risk, verdict ? verdict.tier : findings.risk);
     const tier = _tierFromRisk(risk);
     const outside = verdict
       ? verdict.drivers.filter(d => d.source === 'yara' || d.source === 'decoded').map(d => ({
@@ -353,11 +353,22 @@
       capabilityCounts: caps,
       reasons: (Array.isArray(findings.riskReasons) ? findings.riskReasons : []).concat(outside),
       rawScore: typeof findings.riskScore === 'number' ? findings.riskScore : 0,
+      // The gauge before it is set in the verdict's range: `gauge(gaugeRaw,
+      // tier)` gives `risk` again for another tier (a container's report
+      // node, captured before the files inside it raised its verdict).
+      gaugeRaw,
     };
+  }
+
+  // A gauge reading within the range of verdict tier `tier`.
+  function gauge(raw, tier) {
+    const range = _GAUGE_RANGE[tier] || [0, 100];
+    return Math.min(range[1], Math.max(range[0], raw));
   }
 
   // ── Public global ──────────────────────────────────────────────────────
   window.BinaryVerdict = {
     summarize,
+    gauge,
   };
 })();

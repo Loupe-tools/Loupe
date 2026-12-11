@@ -544,7 +544,7 @@ class JarRenderer {
 
     // The files inside, for the contents scan. Classes are left out: they
     // are analysed above as one body of code.
-    f._innerFiles = InnerFiles.fromZip(zip, p => JarRenderer.isClassEntry(p), { findings: f, label: 'the JAR' });
+    f._innerFiles = InnerFiles.fromZip(zip, p => JarRenderer.isClassEntry(p), { findings: f, label: 'the JAR', rankCode: true });
 
     const files = entries.filter(e => !e.dir);
     const nativeLibs = files.filter(e => JarRenderer.NATIVE_RE.test(e.path)).map(e => e.path);
