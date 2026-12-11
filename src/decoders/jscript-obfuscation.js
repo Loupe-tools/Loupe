@@ -2077,8 +2077,7 @@ const JsEval = (() => {
         if (x.t === 'host' && x.proto) this.loseBuiltins();
         else if (x.t === 'native' && x.p && x.p.size) { this.touch(x); for (const k of Array.from(x.p.keys())) x.p.set(k, unk(LOST)); }
         if (x.t === 'fn' || x.t === 'native') fns.push(x);
-        if (lostObj(x)) this.convLost();
-        else if (x.t === 'obj' || x.t === 'fn' || x.t === 'arr') { const c = this.convOf(x); if (c) fns.push(...c); else this.reach++; }
+        if (x.t === 'obj' || x.t === 'fn' || x.t === 'arr') { const c = this.convOf(x); if (c) fns.push(...c); else this.reach++; }
       }
       if (fns.length) this.handed(fns);
     }
