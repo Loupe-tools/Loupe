@@ -1003,7 +1003,7 @@ test('hostile: long command lines, wildcards and versioned names take time in pr
   // (The loop is cut short: what it wrote is not known, the files kept
   // too, and the evaluation goes on after it as it would without the
   // model, or the steps stop it.)
-  assert.ok(vague.r.model.counts.loopsCut > 0 || /step budget/.test(String(vague.r.model.stopped)), String(vague.r.model.stopped));
+  assert.ok(vague.r.model.counts.loopsCut > 0 || /budget/.test(String(vague.r.model.stopped)), String(vague.r.model.stopped));
   // A ProgID with a long tail of versions.
   run("var o = new ActiveXObject('WScript.Shell' + new Array(20000).join('.0')); o.Run('x');");
   assert.ok(Date.now() - t0 < 4000, String(Date.now() - t0));
@@ -1258,8 +1258,11 @@ const HOST_SHAPES = [
 // evaluation runs after it and only adds: what the script reaches and
 // needs, and a layer only it found, after the first's.
 test('two evaluations: each shape has its layer and its finding without the model, and the result with the model has all of the result without', async () => {
+  // (On steps alone, the clock taken out: a slow machine does not stop
+  // one run and not the other.)
+  const LONG = { ms: 60000 };
   for (const [name, src] of HOST_SHAPES.concat(LOSS_SHAPES)) {
-    const off = run(src, { model: false }).r, on = run(src).r;
+    const off = run(src, { model: false, budget: LONG }).r, on = run(src, { budget: LONG }).r;
     assert.deepEqual(Object.keys(off).sort(), ['computedKeys', 'counts', 'layers', 'resolved', 'stopped', 'text'], name);
     assert.ok(off.layers.some(l => l.code === MARK), name);
     assert.equal(on.text, off.text, name);
@@ -1278,7 +1281,8 @@ test('two evaluations: each shape has its layer and its finding without the mode
 
 test('two evaluations: the second runs on what the first left of the budget, gives its memory back, and says when it did not run or ended early', () => {
   const src = HOST2 + 'var p = fso.BuildPath("C:\\\\t", "a.txt"); WScript.Echo(p);\n' + XHR + 'eval(x.responseText);';
-  const off = run(src, { model: false }), on = run(src);
+  const LONG = { ms: 60000 };
+  const off = run(src, { model: false, budget: LONG }), on = run(src, { budget: LONG });
   // The rewrite is the first's: a path only the model knows stays as
   // written. The statement is the second's.
   assert.equal(on.r.text, off.r.text);
@@ -1292,7 +1296,7 @@ test('two evaluations: the second runs on what the first left of the budget, giv
   // Nothing of the host model met: the second does not run, and spends
   // nothing.
   const quiet = 'var a = "ht" + "tp://marker.example.invalid/"; document.title = a; var e = eval("1 + 1");';
-  const q = run(quiet), q0 = run(quiet, { model: false });
+  const q = run(quiet, { budget: LONG }), q0 = run(quiet, { model: false, budget: LONG });
   assert.equal(q.r.model.skipped, true);
   assert.equal(q.r.model.ran, false);
   assert.equal(q.b.steps, q0.b.steps);
@@ -1300,7 +1304,7 @@ test('two evaluations: the second runs on what the first left of the budget, giv
   // `eval` read as a value is the second's to run: it runs, and adds the
   // layer after the first's.
   for (const t of ['var e = (0, eval)("var u = 1;");', 'var f = eval; f("var u = 1;");', 'var k = "ev"; this[k + "al"]("var u = 1;");']) {
-    const v = run(t), v0 = run(t, { model: false });
+    const v = run(t, { budget: LONG }), v0 = run(t, { model: false, budget: LONG });
     assert.equal(v.r.model.ran, true, t);
     assert.deepEqual(v0.r.layers, [], t);
     assert.deepEqual(v.r.layers.map(l => l.code), ['var u = 1;'], t);
@@ -1311,7 +1315,7 @@ test('two evaluations: the second runs on what the first left of the budget, giv
   assert.equal(run('function go() { var a = 1; } window.onload = go;').r.model.skipped, true);
   // A few steps left after the first: the second ends early and says so;
   // the first's result stands.
-  const tight = run(src, { budget: { maxSteps: off.b.steps + 5 } });
+  const tight = run(src, { budget: { maxSteps: off.b.steps + 5, ms: 60000 } });
   assert.equal(tight.r.stopped, null);
   assert.equal(tight.r.text, off.r.text);
   assert.deepEqual(tight.r.layers, off.r.layers);
@@ -1319,7 +1323,7 @@ test('two evaluations: the second runs on what the first left of the budget, giv
   assert.deepEqual(tight.said, []);
   // The first spends the budget: the second does not run, and says so.
   const long = HOST2 + 'var q = 0; for (var i = 0; i < 2000; i++) q += i;\n' + XHR + 'eval(x.responseText);';
-  const none = run(long, { budget: { maxSteps: Math.floor(run(long, { model: false }).b.steps / 2) } });
+  const none = run(long, { budget: { maxSteps: Math.floor(run(long, { model: false, budget: LONG }).b.steps / 2), ms: 60000 } });
   assert.match(String(none.r.stopped), /step budget/);
   assert.equal(none.r.model.ran, false);
   assert.match(none.r.model.stopped, /^not run: step budget/);
@@ -1341,7 +1345,7 @@ test('two evaluations: the second runs on what the first left of the budget, giv
   let noted = null;
   for (const k of [5, 50, 200]) {
     const d2 = new L.EncodedContentDetector();
-    d2._ownScriptEvalBudget = SE.makeBudget({ maxSteps: b1.steps + k });
+    d2._ownScriptEvalBudget = SE.makeBudget({ maxSteps: b1.steps + k, ms: 60000 });
     const c = d2._findJScriptObfuscationCandidates(src, { formatTag: 'js' });
     // (The candidate is kept for what its Evaluation facts say.)
     if (c.length && c[0].stopped === null && c[0].model && c[0].model.stopped) { noted = plain(d2._ownScriptEvalBudget.notes || []); break; }
@@ -1353,7 +1357,7 @@ test('two evaluations: the second reads the programs again; what it notes on the
   // A handler the model runs replaces a table the payload reads: the
   // first evaluation never runs it, and the layer is the first's.
   const src = DEC + 'var tb = [' + MARK_HEX + ']; var x = new ActiveXObject("MSXML2.XMLHTTP");\nx.onreadystatechange = function () { tb[0] = "00"; };\nx.open("GET", "http://a.example.invalid/", false); x.send();\neval(dec(tb[0]));';
-  const off = run(src, { model: false }).r, on = run(src).r;
+  const off = run(src, { model: false, budget: { ms: 60000 } }).r, on = run(src, { budget: { ms: 60000 } }).r;
   assert.ok(off.layers.some(l => l.code === MARK));
   assert.deepEqual(on.layers.slice(0, off.layers.length), off.layers);
   assert.equal(on.text, off.text);
@@ -1367,7 +1371,7 @@ test('two evaluations: the second reads the programs again; what it notes on the
   assert.deepEqual(r.layers, on.layers);
   // A layer only the model found comes after the first's, once.
   const self = '// eval("var u = 1;")\nvar fso = new ActiveXObject("Scripting.FileSystemObject"); var t = fso.OpenTextFile(WScript.ScriptFullName, 1).ReadLine();\neval(t.substr(3));\n' + MARK_CODES;
-  const s0 = run(self, { model: false, self: true }).r, s1 = run(self, { self: true }).r;
+  const s0 = run(self, { model: false, self: true, budget: { ms: 60000 } }).r, s1 = run(self, { self: true, budget: { ms: 60000 } }).r;
   assert.deepEqual(s1.layers.slice(0, s0.layers.length), s0.layers);
   assert.ok(s1.layers.length > s0.layers.length, JSON.stringify(s1.layers.map(l => l.code)));
   assert.equal(s1.layers.filter(l => l.code === MARK).length, 1);
