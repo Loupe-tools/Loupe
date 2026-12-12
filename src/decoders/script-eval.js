@@ -2406,10 +2406,20 @@ Object.assign(EncodedContentDetector.prototype, {
       this._scriptEvalKeepBehaviour(cand, st);
       return { said: st, nov2: second ? this._scriptEvalNovelty(second, sourceText) : null };
     });
-    const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info') || said.length > 0
-      || (!!nov2 && (nov2.iocs.length > 0 || ScriptEval.telling(nov.keywords.concat(nov2.keywords))));
-    const tableOnly = !revealed && !cand.own && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
-    if (!revealed && !tableOnly) { if (!cand.own) this._scriptEvalStopNote(cand); return null; }
+    // (`mains`: would there be a finding without the second evaluation?
+    // Where there would be none, a stop is noted as it would be, and a
+    // finding made for what the second gives is the second's alone: its
+    // layers have the second's room, and nothing of it is handed to the
+    // other decoders.)
+    const revealed1 = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info');
+    const table1 = !revealed1 && !cand.own && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
+    const mains = !cand.own && (revealed1 || table1);
+    const revealed = revealed1 || said.length > 0 || (!!nov2 && (nov2.iocs.length > 0 || ScriptEval.telling(nov.keywords.concat(nov2.keywords))));
+    const tableOnly = !revealed && table1;
+    if (!mains && !cand.own) this._scriptEvalStopNote(cand);
+    if (!revealed && !tableOnly) return null;
+    const eb0 = this._scriptEvalBudget();
+    const t1 = ScriptEval.now(), away1 = eb0.away;
     const L = SCRIPT_LANGS[cand.lang] || SCRIPT_LANGS.js;
     const langName = L.name;
     const cls = { type: langName, ext: L.ext };
@@ -2481,11 +2491,12 @@ Object.assign(EncodedContentDetector.prototype, {
         _scriptEval: cand.lang,
       };
     };
-    const layers = (first.layers || []).map(l => layerFinding(l, 0)).filter(Boolean);
+    const layers = mains ? (first.layers || []).map(l => layerFinding(l, 0)).filter(Boolean) : [];
     const layers1 = layers.length;
-    if (second && second.layers.length) {
+    const rest = mains ? (second ? second.layers : []) : (cand.layers || []);
+    if (rest.length) {
       room = eb.secondRoom || (eb.secondRoom = { layerRoom: ScriptEval.LAYER_TEXT });
-      for (const f of this._scriptEvalAway(() => second.layers.map(l => layerFinding(l, 0)).filter(Boolean))) layers.push(f);
+      for (const f of this._scriptEvalAway(() => rest.map(l => layerFinding(l, 0)).filter(Boolean))) layers.push(f);
       room = eb;
     }
 
@@ -2493,7 +2504,7 @@ Object.assign(EncodedContentDetector.prototype, {
     // command line, a Base64 blob it decodes later): the other decoders
     // read the strings that are not already in the file.
     let nested = [];
-    if (nov.text && nov.text.length >= 16 && !this._scriptEvalNested) {
+    if (mains && nov.text && nov.text.length >= 16 && !this._scriptEvalNested) {
       try {
         const det = new EncodedContentDetector({
           maxRecursionDepth: Math.max(1, this.maxRecursionDepth - 1),
@@ -2536,15 +2547,19 @@ Object.assign(EncodedContentDetector.prototype, {
     // the text is read a second time (`scan`), so that reading keeps
     // what it would keep without the second evaluation.
     let asFirst;
-    if (more || said.length) {
+    if (!mains) asFirst = null;
+    else if (more || said.length) {
       asFirst = this._scriptEvalAway(() => {
-        const rev = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info');
-        const tab = !rev && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
-        if (cand.own || !(rev || tab)) return null;
         const i1 = nov.iocs.slice();
-        const s1 = tab ? 'info' : this._scriptEvalSeverity(nov.text, i1, (first.layers || []).some(l => l && l.built));
+        const s1 = table1 ? 'info' : this._scriptEvalSeverity(nov.text, i1, (first.layers || []).some(l => l && l.built));
         return { encoding: technique, severity: EncodedContentDetector._propagateInnerFindings(s1, i1, layers.slice(0, layers1).concat(launched, nested)), iocs: i1 };
       });
+    }
+    // (The time a finding of the second's alone took to make: its
+    // allowance's, `_scriptEvalAway`.)
+    if (!mains) {
+      const took = ScriptEval.now() - t1 - (eb0.away - away1);
+      if (took > 0) { eb0.spentAway(took); if (this._finderBudget) this._finderBudget.start += took; }
     }
     const out = {
       type: 'encoded-content',
