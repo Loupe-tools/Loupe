@@ -6823,6 +6823,7 @@ const JsEval = (() => {
       if (this.probing || this.specDepth >= SPEC_MAX - 2 || this.callDepth >= MAX_CALL_DEPTH - 2) return NO_VAL;
       const fr = this.frame, mr = fr.maybeRet, ex = fr.exits;
       const was = PROBE_KEEP.map(k => this[k]);
+      const mem = this.b.mem;
       const layers = this.layerStack.length, rets = this.retJs.length, made = this.made.length;
       const log = this.callLog;
       const out = { v: NO_VAL };
@@ -6843,6 +6844,9 @@ const JsEval = (() => {
         if (this.retJs.length > rets) this.retJs.length = rets;
         if (this.made.length > made) this.made.length = made;
         fr.maybeRet = mr; fr.exits = ex;
+        // (Stopped in the middle, its calls gave back nothing of what
+        // they held: the evaluation holds what it held before it.)
+        if (short) this.b.mem = mem;
       }
       return short ? NO_VAL : out.v;
     }
@@ -9305,8 +9309,13 @@ const JsEval = (() => {
   // that reads its own text, an answer read back and decoded), added
   // after the first's. It never takes anything from the first's result:
   // it runs after the first is written back, on programs read again, on
-  // what the first left of the budget (steps and time; the first's
-  // memory is given back before it starts, and its own after it ends).
+  // a budget of its own drawn from the file's allowance for second
+  // evaluations (script-eval.js, `startModel`: its own steps and time,
+  // the memory the file's cap has left; `opts.quarter`: a quarter of
+  // the allowance, for a script run on a quarter of the file's budget).
+  // Nothing it spends is the file's: after it `budget` is as the first
+  // evaluation left it, its deadline moved by the time the second took,
+  // so what the file evaluates next has what it would have had.
   // `model` says how it went: `ran`, `skipped` (the first met nothing the
   // model has, `watch`), `stopped` (why it did not run or where it
   // ended), its own `counts`, and the memory it held at its end (`mem`).
@@ -9337,7 +9346,6 @@ const JsEval = (() => {
           }));
         } finally { MODEL = false; }
       }
-      const m0 = budget.mem;
       let met = null;
       const first = run0(sources, budget, parsed, (vm) => { met = watch(vm); });
       const model = { ran: false, skipped: false, stopped: null, counts: null, mem: 0 };
@@ -9345,10 +9353,10 @@ const JsEval = (() => {
       if (met) met.vm = null;
       if (parsed) parsed.length = 0;
       let second = null;
+      const mb = needed ? budget.startModel(!!o.quarter) : null;
       if (!needed) model.skipped = true;
-      else if (budget.spent) model.stopped = 'not run: ' + budget.spent;
+      else if (!mb) model.stopped = 'not run: the allowance of the file\'s second evaluations is spent';
       else {
-        const m1 = budget.mem;
         const have = new Set();
         const left = first.map((r) => {
           let n = 0;
@@ -9356,12 +9364,12 @@ const JsEval = (() => {
           cw(r.layers);
           return MAX_LAYER_RECORDS - n;
         });
-        budget.mem = m0;
+        RUN_BUDGET = mb;
         MODEL = true;
         try {
-          second = run1(sources, budget, o, have, left);
+          second = run1(sources, mb, o, have, left);
           model.ran = true;
-          model.mem = budget.mem - m0;
+          model.mem = mb.mem;
         } catch (e) {
           if (e && e.name === 'AbortError') throw e;
           // (Out of budget while reading the programs again, or a fault
@@ -9369,9 +9377,8 @@ const JsEval = (() => {
           model.stopped = e instanceof BudgetError ? 'not run: ' + e.reason : isStackError(e) ? 'not run: the script nests too deep' : 'failed: ' + String((e && e.message) || e).slice(0, 160);
         } finally {
           MODEL = false;
-          budget.mem = m1;
-          // (Its own memory, or what it could not follow: not the file's.)
-          if (budget.kind === 'memory' || budget.kind === 'model') { budget.spent = null; budget.kind = null; }
+          RUN_BUDGET = budget;
+          budget.endModel(mb);
         }
       }
       return first.map((r, i) => {
@@ -9393,13 +9400,14 @@ const JsEval = (() => {
 
   // Does the first evaluation meet anything the second has more of? It
   // is watched, not changed: an object of a host made by the script (`new
-  // ActiveXObject`, `GetObject`, `WScript.CreateObject`); a member of
-  // `WScript` that the model answers with something from outside the
-  // script; `eval` read from the global object (`this['eval']`). Where it
+  // ActiveXObject`, `GetObject`, `WScript.CreateObject`); any member of
+  // the `WScript` object read or called, whatever its name and however
+  // the object was reached (`WScript.createobject`, which the host takes
+  // in any case and the first evaluation does not; `var w = WScript;
+  // w[k]`); `eval` read from the global object (`this['eval']`). Where it
   // met none, and no text it ran reads `eval` as a value (`evalRead`),
-  // the second evaluation does not run: a script with no host object has
-  // nothing it could say, and costs the first's time only.
-  const WSH_OUTSIDE = new Set(['getobject', 'scriptfullname', 'scriptname']);
+  // the second evaluation does not run: a script that met nothing of a
+  // host has nothing it could say, and costs the first's time only.
   function watch(vm) {
     const met = { model: false, vm };
     const newHost = vm.newHost, hostGet = vm.hostGet;
@@ -9408,7 +9416,7 @@ const JsEval = (() => {
     const seen = () => { met.model = true; delete vm.newHost; delete vm.hostGet; };
     vm.newHost = function (name) { seen(); return newHost.call(this, name); };
     vm.hostGet = function (o, key, node) {
-      if (o.name === 'wscript' ? WSH_OUTSIDE.has(String(key).toLowerCase()) : (key === 'eval' && (o.name === 'window' || o.name === 'global'))) seen();
+      if (o.name === 'wscript' || (key === 'eval' && (o.name === 'window' || o.name === 'global'))) seen();
       return hostGet.call(this, o, key, node);
     };
     return met;
@@ -9634,8 +9642,8 @@ const JsEval = (() => {
     const world = vm.world.result();
     const none = { effects: [], needs: [], more: { effects: 0, needs: 0, files: 0 } };
     const result = (prog, pi, added) => { const w = pi === 0 ? world : none; return { added, stopped, counts: vm.counts(prog), effects: w.effects, needs: w.needs, worldMore: w.more }; };
-    // (No layer of its own: nothing to write back, and nothing taken of
-    // the rewrite's budget, which is the file's.)
+    // (No layer of its own: nothing to write back. One is written back
+    // on what this evaluation left of its own budget, `startModel`.)
     if (!fresh.some(l => l.length)) return progs.map((prog, pi) => result(prog, pi, []));
     const rb = budget.startRewrite();
     // What the rewrites of this run write and remember, together.
@@ -9851,6 +9859,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const known = !page && text.length <= budget.maxSource && JsEval.HINTS.test(text)
       && (!(SCRIPT_TAGS.has(fmt) && fmt !== 'js') || this._aggressive || this._bruteforce || /\b(?:wscript|cscript)(?:\.exe)?\b|\bjavascript:/i.test(text))
       && (fmt === 'js' || JsEval.looksJs(text));
+    const fb = this._finderBudget;
     // PowerShell reads as JavaScript as often as not (`$a = 'x' + 'y'`): in
     // text the sniff called PowerShell, JavaScript has to show more of its
     // own signs than PowerShell's (`JsEval.looksJs`).
@@ -9895,18 +9904,23 @@ Object.assign(EncodedContentDetector.prototype, {
       }
       // (The file's own bytes, for a script that reads itself: only
       // when this text is the file, read whole, not a page's block.)
-      const fb = this._finderBudget;
       const self = !page && fb && fb.selfText === text && fb.selfBytes instanceof Uint8Array ? fb.selfBytes : null;
       // (A page calls its `onload` handler; Windows Script Host, a .wsf
       // too, never does.)
-      return JsEval.run(srcs, budget, progs, { self, page: page && fmt !== 'wsf' && !/<(?:job|package)\b/i.test(text) });
+      return JsEval.run(srcs, budget, progs, { self, quarter, page: page && fmt !== 'wsf' && !/<(?:job|package)\b/i.test(text) });
     };
     let results;
+    const away = budget.away;
     try {
       results = quarter ? budget.quarter(go) : go();
     } catch (e) {
       this._scriptEvalFault('js', e, hides);
       return [];
+    } finally {
+      // (The time the second evaluation took is its allowance's: not the
+      // evaluators' budget's, `endModel`, and not the finders' clock's,
+      // so the finders after this one start as they would have.)
+      if (fb) fb.start += budget.away - away;
     }
     if (!results) return [];
     const out = [];

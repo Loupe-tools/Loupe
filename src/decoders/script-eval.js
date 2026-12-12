@@ -155,13 +155,16 @@ const ScriptEval = (() => {
       // Run `fn` on a quarter of what is left (`shrink`), and give the
       // rest back after it: the file's other scripts and evaluators still
       // have it. Running out of the quarter is running out for `fn` only.
+      // (Time spent meanwhile on an allowance that is not this budget's,
+      // `endModel`, is not its time: the deadline given back has moved by
+      // it too.)
       quarter(fn) {
-        const maxSteps = this.maxSteps, deadline = this.deadline;
+        const maxSteps = this.maxSteps, deadline = this.deadline, away = this.away;
         this.shrink();
         try { return fn(); } finally {
           this.maxSteps = maxSteps;
-          this.deadline = deadline;
-          if (this.spent && (this.kind === 'steps' || this.kind === 'time') && this.steps <= maxSteps && now() <= deadline) {
+          this.deadline = deadline + (this.away - away);
+          if (this.spent && (this.kind === 'steps' || this.kind === 'time') && this.steps <= maxSteps && now() <= this.deadline) {
             this.spent = null;
             this.kind = null;
           }
@@ -182,6 +185,53 @@ const ScriptEval = (() => {
         r.steps -= rb.steps;
         r.ms -= now() - rb.t0;
       },
+      // The second evaluation of a JScript run (the host model's,
+      // jscript-obfuscation.js `run`) has an allowance of its own as
+      // well, per file, shared by every run's second evaluation: what it
+      // spends is never this budget's, so whatever is evaluated next in
+      // the file (another script, a command line this one starts) has
+      // what it would have had without it.
+      //
+      // `startModel` gives the budget one second evaluation runs on, or
+      // null when the allowance is spent: the steps and the time the
+      // allowance has left (a quarter of them for a script that runs on
+      // a quarter of this budget, `quarter`), and for memory what this
+      // budget's cap has left now, so the two evaluations together never
+      // hold more than the file's cap. Nothing of this budget changes:
+      // its steps, its memory, its large strings, a stop, the rewrite's
+      // allowance. The rewrite of the layers the second evaluation found
+      // draws on what that evaluation left of its own budget.
+      // `endModel` takes what it spent off the allowance, and moves this
+      // budget's deadline by the time it took (`away`: that time in all,
+      // for a caller that holds a clock or a deadline of its own).
+      away: 0,
+      model: null,
+      startModel(quarter) {
+        if (!this.model) this.model = { steps: MODEL_STEPS, ms: MODEL_MS };
+        const m = this.model;
+        if (m.steps < 1 || m.ms < 1) return null;
+        const share = quarter ? 4 : 1;
+        const mb = makeBudget({
+          maxSteps: Math.max(1, Math.floor(m.steps / share)), ms: Math.max(1, m.ms / share),
+          maxMem: Math.max(1, this.maxMem - this.mem), maxChurn: Math.max(1, this.maxChurn - this.churned),
+          maxString: this.maxString, maxLayers: this.maxLayers, maxOutput: this.maxOutput, maxSource: this.maxSource, maxText: this.maxText, maxRegexCost: this.maxRegexCost,
+        });
+        mb.t0 = now();
+        mb.startRewrite = function () {
+          const rb = makeBudget({ maxSteps: Math.max(1, this.maxSteps - this.steps), ms: Math.max(1, this.deadline - now()), maxMem: Math.max(1, this.maxMem - this.mem), maxOutput: this.maxOutput });
+          rb.t0 = now();
+          return rb;
+        };
+        mb.endRewrite = function (rb) { this.steps += rb.steps; };
+        return mb;
+      },
+      endModel(mb) {
+        const took = Math.max(0, now() - mb.t0);
+        this.model.steps -= mb.steps;
+        this.model.ms -= took;
+        this.deadline += took;
+        this.away += took;
+      },
     };
     b.deadline = now() + b.ms;
     return b;
@@ -190,6 +240,9 @@ const ScriptEval = (() => {
   // The rewrite's budget per file.
   const REWRITE_STEPS = 2_000_000;
   const REWRITE_MS = 400;
+  // The budget per file of the second evaluations (the host model's).
+  const MODEL_STEPS = 5_000_000;
+  const MODEL_MS = 1_000;
 
   // What a value keeps alive where it is stored, in bytes: a string two
   // a character (the worst case: a string with a character past U+00FF is
