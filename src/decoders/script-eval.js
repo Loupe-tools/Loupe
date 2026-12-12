@@ -2439,8 +2439,10 @@ Object.assign(EncodedContentDetector.prototype, {
     const effects = cand.effects || [];
     const used = (cand.needs || []).some(n => (n.usedBy || []).some(u => !u.uncalled));
     // (Or when the evaluation that would say it did not run or ended
-    // early: what the script does was not followed to its end, `model`.)
-    const short = !!(cand.model && cand.model.stopped);
+    // early, `model`: what the script does was not followed to its end.
+    // Said of a script with a dropper's shapes, or with something listed;
+    // a plain library stopped for its size is quiet, as a stop is.)
+    const short = !!(cand.model && cand.model.stopped) && !!(cand.hides || effects.length || (cand.needs || []).length);
     if (!said.length && !used && !effects.some(e => e.when !== 'uncalled') && !short) return;
     // (Past a cap, the list is cut: said, as a part not read.)
     const cut = ScriptEval.worldCut(Object.assign({}, cand.worldMore, { statements: said.left || 0 }));

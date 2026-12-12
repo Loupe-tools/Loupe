@@ -1332,9 +1332,12 @@ test('two evaluations: the second runs on what the first left of the budget, giv
   assert.match(String(none.r.stopped), /step budget/);
   assert.equal(none.r.model.ran, false);
   assert.match(none.r.model.stopped, /^not run: step budget/);
-  // Said in the report's Evaluation facts, with nothing else to list.
+  // Said in the report's Evaluation facts, with nothing else to list,
+  // for a script with a dropper's shapes; a plain library is quiet.
   const d = new L.EncodedContentDetector();
-  const cand = Object.assign({ lang: 'js' }, tight.r);
+  d._scriptEvalKeepBehaviour(Object.assign({ lang: 'js', hides: false }, tight.r), Object.assign([], { left: 0 }));
+  assert.ok(!d._scriptEvalBudget().behaviours);
+  const cand = Object.assign({ lang: 'js', hides: true }, tight.r);
   d._scriptEvalKeepBehaviour(cand, Object.assign([], { left: 0 }));
   const kept = d._scriptEvalBudget().behaviours;
   assert.equal(kept.length, 1);

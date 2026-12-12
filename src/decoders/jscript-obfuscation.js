@@ -9921,9 +9921,10 @@ Object.assign(EncodedContentDetector.prototype, {
       if (m && m.stopped && !r.stopped && (hides || /^failed: /.test(m.stopped))) this._scriptEvalNote('js', 'did not follow all this script does', m.stopped);
       // (A text left as written may still have known pieces of strings
       // known in part to read: `notePieces`.)
-      // (Nor one whose second evaluation did not run or ended early: the
-      // report's Evaluation facts say so, `_scriptEvalKeepBehaviour`.)
-      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece) && !r.effects.length && !r.needs.length && !(m && m.stopped)) return;
+      // (Nor one with a dropper's shapes whose second evaluation did not
+      // run or ended early: the report's Evaluation facts say so,
+      // `_scriptEvalKeepBehaviour`.)
+      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece) && !r.effects.length && !r.needs.length && !(m && m.stopped && hides)) return;
       out.push({
         type: 'script-eval', lang: 'js', technique: 'JScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,
