@@ -9354,8 +9354,13 @@ const JsEval = (() => {
       }
       let met = null;
       const first = run0(sources, budget, parsed, (vm) => { met = watch(vm); });
-      const model = { ran: false, skipped: false, stopped: null, counts: null, mem: 0 };
-      const needed = o.model === true || (met && (met.model || (o.page && pageHandler(met.vm)))) || evalRead(sources, first);
+      const model = { ran: false, skipped: false, stopped: null, counts: null, mem: 0, light: false };
+      const more = (met && (met.strong || (o.page && pageHandler(met.vm)))) || evalRead(sources, first);
+      const needed = o.model === true || !!more || !!(met && met.model);
+      // (Run only for a member of `WScript` that prints, waits or ends
+      // the script, `watch`: an early end of it is not worth a note on
+      // its own, as a loop cut short is not, `_findJScriptObfuscationCandidates`.)
+      model.light = needed && o.model !== true && !more;
       if (met) met.vm = null;
       if (parsed) parsed.length = 0;
       let second = null;
@@ -9416,15 +9421,21 @@ const JsEval = (() => {
   // met none, and no text it ran reads `eval` as a value (`evalRead`),
   // the second evaluation does not run: a script that met nothing of a
   // host has nothing it could say, and costs the first's time only.
+  // (`strong`: it met more than the members of `WScript` that print,
+  // wait or end the script, WSH_PLAIN: a script that counts and prints
+  // gets its second evaluation too, and is not one whose second
+  // evaluation ending early is worth saying.)
+  const WSH_PLAIN = new Set(['echo', 'sleep', 'quit', 'stdout', 'stderr']);
   function watch(vm) {
-    const met = { model: false, vm };
+    const met = { model: false, strong: false, vm };
     const newHost = vm.newHost, hostGet = vm.hostGet;
-    // (Once one is met there is nothing more to watch for: the methods
-    // are the class's again.)
-    const seen = () => { met.model = true; delete vm.newHost; delete vm.hostGet; };
-    vm.newHost = function (name) { seen(); return newHost.call(this, name); };
+    // (Once more than those is met there is nothing more to watch for:
+    // the methods are the class's again.)
+    const strong = () => { met.model = true; met.strong = true; delete vm.newHost; delete vm.hostGet; };
+    vm.newHost = function (name) { strong(); return newHost.call(this, name); };
     vm.hostGet = function (o, key, node) {
-      if (o.name === 'wscript' || (key === 'eval' && (o.name === 'window' || o.name === 'global'))) seen();
+      if (o.name === 'wscript') { if (typeof key === 'string' && WSH_PLAIN.has(key.toLowerCase())) met.model = true; else strong(); }
+      else if (key === 'eval' && (o.name === 'window' || o.name === 'global')) strong();
       return hostGet.call(this, o, key, node);
     };
     return met;
@@ -9939,14 +9950,19 @@ Object.assign(EncodedContentDetector.prototype, {
       // run, or ended early, where the first went to its end: what the
       // script does was not followed to the end. Said as a stop is: when
       // the script has a dropper's shapes, or the evaluator failed.
+      // (Not a script that met nothing of a host but what prints, waits
+      // or ends it, `light`, and shows nothing that runs or fetches
+      // (`sinks`): a script that counts and prints is quiet, as when
+      // its loop is cut short.)
       const m = r.model;
-      if (m && m.stopped && !r.stopped && (hides || /^failed: /.test(m.stopped))) this._scriptEvalNote('js', 'did not follow all this script does', m.stopped, true);
+      const told = hides && !(m && m.light && !ScriptEval.sinks(text, 'js'));
+      if (m && m.stopped && !r.stopped && (told || /^failed: /.test(m.stopped))) this._scriptEvalNote('js', 'did not follow all this script does', m.stopped, true);
       // (A text left as written may still have known pieces of strings
       // known in part to read: `notePieces`.)
       // (Nor one with a dropper's shapes whose second evaluation did not
       // run or ended early: the report's Evaluation facts say so,
       // `_scriptEvalKeepBehaviour`.)
-      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece) && !r.effects.length && !r.needs.length && !(m && m.stopped && hides)) return;
+      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece) && !r.effects.length && !r.needs.length && !(m && m.stopped && told)) return;
       out.push({
         type: 'script-eval', lang: 'js', technique: 'JScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,

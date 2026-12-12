@@ -2549,7 +2549,9 @@ Object.assign(EncodedContentDetector.prototype, {
     // early, `model`: what the script does was not followed to its end.
     // Said of a script with a dropper's shapes, or with something listed;
     // a plain library stopped for its size is quiet, as a stop is.)
-    const short = !!(cand.model && cand.model.stopped) && !!(cand.hides || effects.length || (cand.needs || []).length);
+    // (Nor one that met only what prints, waits or ends the script and
+    // shows nothing that runs or fetches: `light`.)
+    const short = !!(cand.model && cand.model.stopped) && !!((cand.hides && !(cand.model.light && !cand.sinks)) || effects.length || (cand.needs || []).length);
     if (!said.length && !used && !effects.some(e => e.when !== 'uncalled') && !short) return;
     // (Past a cap, the list is cut: said, as a part not read.)
     const cut = ScriptEval.worldCut(Object.assign({}, cand.worldMore, { statements: said.left || 0 }));

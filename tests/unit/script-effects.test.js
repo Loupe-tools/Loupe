@@ -1574,6 +1574,30 @@ test('two evaluations: any member of WScript, in any case and through an alias, 
   }
   // Any member read or called, whatever the model makes of it.
   for (const t of ['WScript.Echo("a");', 'var n = WScript.Name;', 'var v = WScript.version;', 'WScript.Quit(0);', 'var f = WScript.nosuchmember;', 'WScript["sl" + "eep"](10);']) assert.equal(run(t).r.model.ran, true, t);
+  // A script that only prints, waits or ends through it gets its second
+  // evaluation too; when that ends early the script is quiet, as when
+  // its loop is cut short: nothing it shows runs or fetches anything.
+  // One that makes an object through it, or shows what runs, says so.
+  const noted = (t) => {
+    const d = new L.EncodedContentDetector();
+    d._ownScriptEvalBudget = SE.makeBudget({ ms: 60000 });
+    d._ownScriptEvalBudget.model = { steps: 40, ms: 60000 };
+    const c = d._findJScriptObfuscationCandidates(t, { formatTag: 'js' });
+    for (const x of c) d._scriptEvalKeepBehaviour(x, Object.assign([], { left: 0 }));
+    return { notes: plain(d._ownScriptEvalBudget.notes || []).length, kept: (d._ownScriptEvalBudget.behaviours || []).length };
+  };
+  const LOOP = 'var n = 0;\nfor (var i = 0; i < 300; i++) { n += i % 7; }\n';
+  assert.equal(run(LOOP + 'WScript.Echo("total: " + n);').r.model.light, true);
+  assert.equal(run(LOOP + 'WScript.Echo("total: " + n);', { allowance: { steps: 40, ms: 60000 } }).r.model.ran, true);
+  assert.deepEqual(noted(LOOP + 'WScript.Echo("total: " + n);\nWScript.Sleep(5); WScript.StdOut.Write("x"); WScript.quit(0);'), { notes: 0, kept: 0 });
+  for (const t of [LOOP + 'var o = WScript.createobject("Scripting.Dictionary"); WScript.Echo(n);', LOOP + 'WScript.Echo(WScript.Arguments(0));', LOOP + 'WScript.Echo(n); var sh = "WScript.Shell";']) {
+    const v = noted(t);
+    assert.equal(v.notes, 1, t);
+    assert.equal(v.kept, 1, t);
+  }
+  // (A member named by a computed string is one too.)
+  assert.equal(run(LOOP + 'var k = "create" + "object"; var o = WScript[k]("Scripting.Dictionary");').r.model.light, false);
+  assert.equal(run(LOOP + 'var k = "ec" + "ho"; WScript[k](n);').r.model.light, true);
   // A script that names it and reads nothing of it, or meets no host at
   // all, has no second evaluation.
   for (const t of ['var w = WScript; var a = "x" + "y";', 'var s = "WScript.Echo"; var a = s.length;', 'var a = "ht" + "tp://marker.example.invalid/"; document.title = a;']) assert.equal(run(t).r.model.skipped, true, t);
