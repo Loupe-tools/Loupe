@@ -1228,7 +1228,11 @@ extendApp({
       if (s.els.selBar && s.els.selBar._card === card) this._scratchSelHide(s);
       card.el.remove();
       s.cards.delete(id);
-      s.sizes.delete(id);
+      // Its height (`s.sizes`) stays: an undo brings the step back with
+      // the same id, and its new box is fitted to that height. Ids are
+      // never given twice in a session, and an entry is a short string
+      // for a step whose height was set by hand or expanded: a few bytes
+      // each, for the life of the scratchpad.
       s.fitLater.delete(id);
     }
     for (const st of steps) {
@@ -2035,7 +2039,13 @@ extendApp({
     const a = document.activeElement;
     if (a && typeof a._scratchFlush === 'function' && s.root.contains(a)) a._scratchFlush();
     const h = s.hist;
-    if (!(redo ? h.future.length : h.past.length)) return;
+    if (!(redo ? h.future.length : h.past.length)) {
+      // A key pressed with nothing to do says so (the button is off).
+      const none = redo ? 'Nothing to redo.' : 'Nothing to undo.';
+      this._scratchStatus(s, none);
+      s.histMsg = none;
+      return;
+    }
     this._scratchClosePicker(false);
     this._scratchSelHide(s);
     const prev = new Map(s.recipe.steps.map((st, i) => [st.id, s.results[i]]));
@@ -2087,8 +2097,10 @@ extendApp({
   // when focus is inside the scratchpad or on the page's body, and no
   // dialog or menu of the page is open. A key that edits or types text
   // in the field that has focus (a text area, a text input, a select) is
-  // never a shortcut: Backspace, the arrows and Ctrl+Z are the field's
-  // own, and on macOS so are the Option letters (Option types there).
+  // never a shortcut: Backspace and the arrows are the field's own, and
+  // on macOS so are the Option letters (Option types there). Ctrl+Z is
+  // the field's own only in one that can be typed in (_scratchIsTextField);
+  // in a read-only output or parameter, or on a select, it is the recipe's.
   //
   //   Alt+N / A / O / D   add a step, Auto, open in analyser, decode the
   //                       selection (in a field too, not on macOS)
@@ -2167,11 +2179,14 @@ extendApp({
     if (this._scratchCurrent !== s || !s.root || !s.root.isConnected || e.defaultPrevented) return;
     if (e.isComposing || e.keyCode === 229) return;
     const a = document.activeElement;
-    // While the scratchpad is shown, the browser's own undo acts only on
-    // the text field that has focus: with focus anywhere else (a page
+    // While the scratchpad is shown, the browser's own undo is left to a
+    // text field that has focus: with focus anywhere else (a page
     // control, under a dialog or a menu, the body) it would undo typing
     // in a field of the scratchpad behind it. An undo key the scratchpad
     // does not take below is stopped here, at the end of this call.
+    // (Chromium keeps one undo list for the page: in a text field with
+    // nothing of its own to undo, the browser's undo still reaches typing
+    // in another field. That one is the field's, and is left alone.)
     const stopUndo = this._scratchNativeUndoKey(e) && !this._scratchIsTextField(a);
     try {
       this._scratchKeyAct(s, e, a);
@@ -2184,6 +2199,7 @@ extendApp({
     const inside = !!a && s.root.contains(a);
     if (!inside && a && a !== document.body && a !== document.documentElement) return;
     const field = inside && this._scratchIsField(a);
+    const textField = inside && this._scratchIsTextField(a);
     const picker = this._scratchPickerEl;
     const inPicker = !!picker && picker.contains(a);
     const cardEl = inside && !inPicker ? a.closest('.sp-card') : null;
@@ -2218,9 +2234,10 @@ extendApp({
         default: break;
       }
     } else if (!e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) {
-      // Undo and redo of the recipe; in a field, the field's own.
+      // Undo and redo of the recipe; in a field that can be typed in,
+      // the field's own.
       const k = (e.key || '').toLowerCase();
-      if (!field && !inPicker) {
+      if (!textField && !inPicker) {
         if (k === 'z') act = () => this._scratchUndo(s, e.shiftKey);
         else if (k === 'y' && !mac && !e.shiftKey) act = () => this._scratchUndo(s, true);
       }
