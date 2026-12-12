@@ -1354,6 +1354,25 @@ test('two evaluations: the second runs on an allowance of its own, leaves the fi
   // A script run on a quarter of the file's budget: a quarter of what
   // the allowance has left.
   assert.match(String(run(src, { budget: LONG, allowance: { steps: 240, ms: 60000 }, quarter: true }).r.model.stopped), /step budget of 60 spent/);
+  // Through the finder, a script over the size that runs on a quarter of
+  // the file's budget: the second has a quarter of the allowance, and
+  // what the finder gives back of the file's budget is whole again, its
+  // deadline moved by the time the second took and by no more.
+  const large = Array.from({ length: 7000 }, (_, i) => 'var v' + i + ' = ' + i + ';').join('\n') + '\n' + src;
+  assert.ok(SE.codeSize(large, 'js').code > SE.LARGE);
+  for (const [steps, want] of [[5000000, null], [4000, /^not run: step budget of 1,000 spent/]]) {
+    const dq = new L.EncodedContentDetector(), bq = SE.makeBudget({ ms: 60000 });
+    bq.model = { steps, ms: 60000 };
+    dq._ownScriptEvalBudget = bq;
+    const dl = bq.deadline;
+    const cq = dq._findJScriptObfuscationCandidates(large, { formatTag: 'js' });
+    assert.equal(cq.length, 1);
+    if (want) assert.match(String(cq[0].model.stopped), want); else { assert.equal(cq[0].model.ran, true); assert.equal(cq[0].model.stopped, null); }
+    assert.equal(bq.maxSteps, 5000000);
+    assert.equal(bq.spent, null);
+    assert.ok(Math.abs(bq.deadline - bq.away - dl) < 0.001, bq.deadline + ' ' + bq.away + ' ' + dl);
+    assert.ok(bq.model.steps >= steps - Math.floor(steps / 4) - 64, String(bq.model.steps));
+  }
   // The first spends the file's budget: the second still runs, on its
   // own, and the file's budget stays spent as the first left it.
   const long = HOST2 + 'var q = 0; for (var i = 0; i < 2000; i++) q += i;\n' + XHR + 'eval(x.responseText);';
@@ -1510,7 +1529,7 @@ test('two evaluations: the allowance is one for all the scripts of a file', asyn
   // goes the same way.)
   for (const m of on.models.slice(1)) assert.ok(/^not run: the allowance/.test(String(m.stopped)) || /(?:step|time) budget/.test(String(m.stopped)), String(m.stopped));
   assert.ok(on.b.model.steps <= 500000 || on.b.model.ms < 1, JSON.stringify(on.b.model));
-  for (const v of [off, on]) for (const u of ['http://payload.example.invalid/x', 'http://payload2.example.invalid/x']) assert.ok(v.urls.includes(u), u + ' ' + v.urls.join(' '));
+  for (const v of [off, on]) for (const u of ['http://payload.example.invalid/x', 'http://payload2.example.invalid/x']) assert.ok(new Set(v.urls).has(u), u + ' ' + v.urls.join(' '));
   assert.deepEqual(on.left, off.left);
   assert.deepEqual(lacks(on.encs, off.encs), []);
   assert.deepEqual(on.urls, off.urls);
@@ -1533,17 +1552,17 @@ test('two evaluations: a layer only the second found is a finding with what its 
   const file = 'var a = "' + b64(hidden) + '";\nvar b = "' + b64(next) + '";\n';
   const off = await scanAs(file, false), on = await scanAs(file, true);
   assert.ok(off.encs.includes('cmd.exe powershell -Command:critical'), off.encs.join(','));
-  assert.ok(off.urls.includes('http://payload.example.invalid/x'), off.urls.join(' '));
+  assert.ok(new Set(off.urls).has('http://payload.example.invalid/x'), off.urls.join(' '));
   // The layer is there, with the address its text holds, and nothing
   // under it: its command line was not evaluated.
   assert.ok(on.encs.includes('JScript eval:high'), on.encs.join(','));
-  assert.ok(on.urls.includes('http://payload9.example.invalid/z'), on.urls.join(' '));
+  assert.ok(new Set(on.urls).has('http://payload9.example.invalid/z'), on.urls.join(' '));
   assert.equal(on.encs.filter(e => /^cmd\.exe powershell/.test(e)).length, off.encs.filter(e => /^cmd\.exe powershell/.test(e)).length);
   // The file's budget, its layers' room and its notes are as without
   // the second evaluation; every finding and address is there.
   assert.deepEqual(on.left, off.left);
   assert.deepEqual(lacks(on.encs, off.encs), []);
-  for (const u of off.urls) assert.ok(on.urls.includes(u), u);
+  for (const u of off.urls) assert.ok(new Set(on.urls).has(u), u);
   // A script the first evaluation's result would not have kept (nothing
   // rewritten, no layer: its command line is glued inside a loop) is
   // kept for what the second says it does. It is the second's alone:
@@ -1558,10 +1577,10 @@ test('two evaluations: a layer only the second found is a finding with what its 
   assert.ok(c0[0].resolved.some(x => /^powershell -nop/.test(typeof x === 'string' ? x : x.v)), JSON.stringify(c0[0].resolved));
   const file2 = 'var a = "' + b64(loopy) + '";\nvar b = "' + b64(next) + '";\n';
   const off2 = await scanAs(file2, false), on2 = await scanAs(file2, true);
-  assert.ok(off2.urls.includes('http://payload.example.invalid/x'), off2.urls.join(' '));
+  assert.ok(new Set(off2.urls).has('http://payload.example.invalid/x'), off2.urls.join(' '));
   assert.deepEqual(on2.left, off2.left);
   assert.deepEqual(lacks(on2.encs, off2.encs), []);
-  for (const u of off2.urls) assert.ok(on2.urls.includes(u), u);
+  for (const u of off2.urls) assert.ok(new Set(on2.urls).has(u), u);
   // (One the first's result keeps, on its own, is not: its strings are
   // read as without the second.)
   assert.equal(d0._findJScriptObfuscationCandidates(loopy.replace('for (var i = 0; i < 2; i++) { ', '{ '), { formatTag: 'js' })[0].own, false);
