@@ -581,6 +581,9 @@ test('loops: a download-polling loop ends, and what follows its unknown branch i
   assert.ok(b.steps < 200000, 'steps ' + b.steps);
   assert.ok(resolvedHas(c, 'cmd.exe /c powershell -enc AAAA'), JSON.stringify(resolvedOf(c)));
   assert.ok(c[0].counts.notModeled.some(([n]) => n === 'host:wscript.Sleep'));
+  // (In the host model's evaluation, the second, Sleep is modelled: no
+  // time passes, nothing is counted.)
+  assert.ok(!c[0].model.counts.notModeled.some(([n]) => n === 'host:wscript.Sleep'));
 });
 
 test('loops: a fixed loop whose only way out is a return on an unknown ends', () => {
