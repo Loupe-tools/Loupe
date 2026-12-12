@@ -1325,6 +1325,18 @@ test('two evaluations: the second runs on what the first left of the budget, giv
   const b0 = plain(d._scriptEvalBehaviour(Object.assign({ lang: 'js' }, none.r), Object.assign([], { left: 0 })));
   const g = Object.fromEntries(plain(RF.collect({ scriptBehaviour: [b0] }, {}).groups).map(x => [x.key, x]));
   assert.ok(g['script.evaluation'].pairs.some(([k, v]) => k === 'Stopped' && /^not run: step budget/.test(v)), JSON.stringify(g['script.evaluation']));
+  // And noted on the file, as a stop is, when the first evaluation went
+  // to its end and the script has a dropper's shapes.
+  const b1 = SE.makeBudget();
+  L.JsEval.run([src], b1, [L.JsEval.parseProgram(src, b1)], { model: false });
+  let noted = null;
+  for (const k of [5, 50, 200]) {
+    const d2 = new L.EncodedContentDetector();
+    d2._ownScriptEvalBudget = SE.makeBudget({ maxSteps: b1.steps + k });
+    const c = d2._findJScriptObfuscationCandidates(src, { formatTag: 'js' });
+    if (c.length && c[0].stopped === null && c[0].model && c[0].model.stopped) { noted = plain(d2._ownScriptEvalBudget.notes || []); break; }
+  }
+  assert.ok(noted && noted.some(n => /did not follow all this script does/.test(n.what) && /step budget/.test(n.why)), JSON.stringify(noted));
 });
 
 test('two evaluations: the second reads the programs again; what it notes on them, the functions it calls and the handlers it runs reach nothing of the first', () => {

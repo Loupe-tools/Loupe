@@ -9305,8 +9305,11 @@ const JsEval = (() => {
   // while the second runs.)
   function run(sources, budget, parsed, opts) {
     const o = opts || {};
-    const savedBudget = RUN_BUDGET;
+    const savedBudget = RUN_BUDGET, savedModel = MODEL;
     RUN_BUDGET = budget;
+    // (The switch is off for the first evaluation, wherever this is
+    // called from.)
+    MODEL = false;
     try {
       if (o.model === false) return run0(sources, budget, parsed, null);
       if (o.model === 'only') {
@@ -9369,7 +9372,7 @@ const JsEval = (() => {
         }
         return out;
       });
-    } finally { RUN_BUDGET = savedBudget; }
+    } finally { RUN_BUDGET = savedBudget; MODEL = savedModel; }
   }
 
   // Does the first evaluation meet anything the host model has? It is
@@ -9581,6 +9584,24 @@ const JsEval = (() => {
     // the file's other scripts and evaluators go on.
     if (budget.kind === 'model') { budget.spent = null; budget.kind = null; }
     stopped = stopped || vm.stopped;
+    // The layers the first evaluation did not run, with what each runs in
+    // turn; under one it did run, the same.
+    const fresh = progs.map(() => []);
+    const pick = (list, into, depth) => {
+      for (const l of list) {
+        if (depth > 16) return;
+        if (have.has(l.code)) pick(l.layers, into, depth + 1); else { have.add(l.code); into.push(l); }
+      }
+    };
+    progs.forEach((prog, pi) => pick(vm.rootLayers.filter(l => l.prog0 === prog), fresh[pi], 0));
+    // What the run reached outside the script and what it would need
+    // (script-eval.js, `World`): the run's, on its first program.
+    const world = vm.world.result();
+    const none = { effects: [], needs: [], more: { effects: 0, needs: 0, files: 0 } };
+    const result = (prog, pi, added) => { const w = pi === 0 ? world : none; return { added, stopped, counts: vm.counts(prog), effects: w.effects, needs: w.needs, worldMore: w.more }; };
+    // (No layer of its own: nothing to write back, and nothing taken of
+    // the rewrite's budget, which is the file's.)
+    if (!fresh.some(l => l.length)) return progs.map((prog, pi) => result(prog, pi, []));
     const rb = budget.startRewrite();
     // What the rewrites of this run write and remember, together.
     const room = { out: 0, noted: 0 };
@@ -9596,26 +9617,15 @@ const JsEval = (() => {
         };
         const walk = (list, into, depth) => {
           for (const l of list) {
-            if (records >= left[pi] || depth > 16) return;
+            if (records >= (left[pi] || 0) || depth > 16) return;
             records++;
             const c = conv(l);
             into.push(c);
             walk(l.layers, c.layers, depth + 1);
           }
         };
-        // A layer the first evaluation did not run, with what it runs in
-        // turn; under one it did run, the same.
-        const pick = (list, depth) => {
-          for (const l of list) {
-            if (depth > 16) return;
-            if (have.has(l.code)) pick(l.layers, depth + 1); else { have.add(l.code); walk([l], added, 0); }
-          }
-        };
-        pick(vm.rootLayers.filter(l => l.prog0 === prog), 0);
-        // What the run reached outside the script and what it would need
-        // (script-eval.js, `World`): the run's, on its first program.
-        const world = pi === 0 ? vm.world.result() : { effects: [], needs: [], more: { effects: 0, needs: 0, files: 0 } };
-        return { added, stopped, counts: vm.counts(prog), effects: world.effects, needs: world.needs, worldMore: world.more };
+        walk(fresh[pi], added, 0);
+        return result(prog, pi, added);
       });
     } finally { budget.endRewrite(rb); }
   }
@@ -9868,6 +9878,12 @@ Object.assign(EncodedContentDetector.prototype, {
     results.forEach((r, i) => {
       const reg = regions[i];
       const raw = srcs[i];
+      // The second evaluation (the host model's, `JsEval.run`) did not
+      // run, or ended early, where the first went to its end: what the
+      // script does was not followed to the end. Said as a stop is: when
+      // the script has a dropper's shapes, or the evaluator failed.
+      const m = r.model;
+      if (m && m.stopped && !r.stopped && (hides || /^failed: /.test(m.stopped))) this._scriptEvalNote('js', 'did not follow all this script does', m.stopped);
       // (A text left as written may still have known pieces of strings
       // known in part to read: `notePieces`.)
       if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece) && !r.effects.length && !r.needs.length) return;
