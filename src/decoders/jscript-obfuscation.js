@@ -9340,7 +9340,7 @@ const JsEval = (() => {
       let met = null;
       const first = run0(sources, budget, parsed, (vm) => { met = watch(vm); });
       const model = { ran: false, skipped: false, stopped: null, counts: null, mem: 0 };
-      const needed = o.model === true || (met && (met.model || (o.page && pageHandler(met.vm))));
+      const needed = o.model === true || (met && (met.model || (o.page && pageHandler(met.vm)))) || evalRead(sources, first);
       if (met) met.vm = null;
       if (parsed) parsed.length = 0;
       let second = null;
@@ -9394,21 +9394,34 @@ const JsEval = (() => {
   // is watched, not changed: an object of a host made by the script (`new
   // ActiveXObject`, `GetObject`, `WScript.CreateObject`); a member of
   // `WScript` that the model answers with something from outside the
-  // script; `eval` read as a value (`(0, eval)(t)`, `this['eval']`, `var
-  // e = eval`), which only the second evaluation runs as code. Where it
-  // met none, the second evaluation does not run: a script with no host
-  // object has nothing it could say, and costs the first's time only.
+  // script; `eval` read from the global object (`this['eval']`). Where it
+  // met none, and no text it ran reads `eval` as a value (`evalRead`),
+  // the second evaluation does not run: a script with no host object has
+  // nothing it could say, and costs the first's time only.
   const WSH_OUTSIDE = new Set(['getobject', 'scriptfullname', 'scriptname']);
   function watch(vm) {
     const met = { model: false, vm };
-    const newHost = vm.newHost, hostGet = vm.hostGet, getVar = vm.getVar;
+    const newHost = vm.newHost, hostGet = vm.hostGet;
     // (Once one is met there is nothing more to watch for: the methods
     // are the class's again.)
-    const seen = () => { met.model = true; delete vm.newHost; delete vm.hostGet; delete vm.getVar; };
+    const seen = () => { met.model = true; delete vm.newHost; delete vm.hostGet; };
     vm.newHost = function (name) { seen(); return newHost.call(this, name); };
-    vm.hostGet = function (o, key, node) { if (o.name === 'wscript' && WSH_OUTSIDE.has(String(key).toLowerCase())) seen(); return hostGet.call(this, o, key, node); };
-    vm.getVar = function (name, scope, node) { if (name === 'eval') seen(); return getVar.call(this, name, scope, node); };
+    vm.hostGet = function (o, key, node) {
+      if (o.name === 'wscript' ? WSH_OUTSIDE.has(String(key).toLowerCase()) : (key === 'eval' && (o.name === 'window' || o.name === 'global'))) seen();
+      return hostGet.call(this, o, key, node);
+    };
     return met;
+  }
+  // `eval` where it is not called: read as a value (`(0, eval)(t)`, `var
+  // e = eval`), which only the second evaluation runs as code. In the
+  // sources, or in a layer the first evaluation ran.
+  const EVAL_READ = /\beval\b(?!\s{0,64}\()/;
+  function evalRead(sources, results) {
+    for (const s of sources) if (EVAL_READ.test(s)) return true;
+    let found = false;
+    const walk = (list) => { for (const l of list) { if (found) return; if (EVAL_READ.test(l.code)) found = true; else walk(l.layers); } };
+    for (const r of results) walk(r.layers);
+    return found;
   }
   // (A page's `onload` handler, which the model calls.)
   function pageHandler(vm) {
