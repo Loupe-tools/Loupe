@@ -9307,7 +9307,8 @@ const JsEval = (() => {
   // outside itself and what it would need (`effects`, `needs`,
   // `worldMore`), and a layer it ran that the first did not (a script
   // that reads its own text, an answer read back and decoded), added
-  // after the first's. It never takes anything from the first's result:
+  // after the first's (`added`: how many of the run's layers and
+  // resolved strings are its own). It never takes anything from the first's result:
   // it runs after the first is written back, on programs read again, on
   // a budget of its own drawn from the file's allowance for second
   // evaluations (script-eval.js, `startModel`: its own steps and time,
@@ -9392,6 +9393,8 @@ const JsEval = (() => {
           const cw = (list) => { for (const l of list) { codes.push(l.code); cw(l.layers); } };
           cw(s.added);
           out.resolved = r.resolved.concat(codes);
+          // (How many of each are the second's: the last ones.)
+          out.added = { layers: s.added.length, resolved: codes.length };
         }
         return out;
       });
@@ -9932,7 +9935,7 @@ Object.assign(EncodedContentDetector.prototype, {
       // script does was not followed to the end. Said as a stop is: when
       // the script has a dropper's shapes, or the evaluator failed.
       const m = r.model;
-      if (m && m.stopped && !r.stopped && (hides || /^failed: /.test(m.stopped))) this._scriptEvalNote('js', 'did not follow all this script does', m.stopped);
+      if (m && m.stopped && !r.stopped && (hides || /^failed: /.test(m.stopped))) this._scriptEvalNote('js', 'did not follow all this script does', m.stopped, true);
       // (A text left as written may still have known pieces of strings
       // known in part to read: `notePieces`.)
       // (Nor one with a dropper's shapes whose second evaluation did not
@@ -9944,7 +9947,7 @@ Object.assign(EncodedContentDetector.prototype, {
         raw, offset: reg.s, length: reg.e - reg.s,
         deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
         computedKeys: r.computedKeys, counts: r.counts, hides, sinks: ScriptEval.sinks(text, 'js'), pageSinks: ScriptEval.pageSinks(text),
-        effects: r.effects, needs: r.needs, worldMore: r.worldMore, model: r.model,
+        effects: r.effects, needs: r.needs, worldMore: r.worldMore, model: r.model, added: r.added || null,
       });
     });
     return out;

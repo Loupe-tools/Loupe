@@ -2,7 +2,7 @@
 
 [Loupe wiki](../README.md) › [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
-Four evaluators work out what an obfuscated script builds without running it. This page says where their code lives and the rules a change must keep.
+Four evaluators work out what an obfuscated script builds without running it. This page: where their code lives, and the rules a change must keep.
 
 What they resolve: [Deobfuscation](../features/deobfuscation.md#script-deobfuscation). Every budget and its value: [Script evaluator limits](../security/script-evaluator-limits.md).
 
@@ -23,7 +23,7 @@ flowchart TD
 
 ## Where things live
 
-The five files are in `src/decoders/`.
+All five are in `src/decoders/`.
 
 | File | For | Object and finder |
 |---|---|---|
@@ -33,8 +33,8 @@ The five files are in `src/decoders/`.
 | `cmd-eval.js` | Batch files and command lines | `CmdEval`, `_findCmdEvalCandidates` |
 | `script-eval.js` | What the four share: the budget, the cost of a regular expression, the finders' size tests, the finding gate, the notes for a stop | `ScriptEval` |
 
-- A finder returns one `script-eval` candidate per script: the file, or each script block of an HTA, HTML or WSF page. The blocks of a page share one scope.
-- `scan()` in `src/encoded-content-detector.js` (the [decoder pass](encoded-content-pipeline.md)) sends these candidates to `_processScriptEvalCandidate`, not to `_processCommandObfuscation`.
+- A finder returns one `script-eval` candidate per script: the file, or each script block of an HTA, HTML or WSF page, which share one scope.
+- `scan()` in `src/encoded-content-detector.js` (the [decoder pass](encoded-content-pipeline.md)) sends them to `_processScriptEvalCandidate`, not to `_processCommandObfuscation`.
 - `cmd-eval.js` hands the PowerShell a command starts to `PsEval.runCommandLine`; PowerShell hands `cmd /c` back to `CmdEval.runInPs`.
 - `_findEmbeddedCommandLines` reads command lines inside other text that start PowerShell or cmd.exe. `_scriptEvalLaunches` does so for one a VBScript or JScript built.
 - `App._decodeMacros` (`src/app/app-load.js`) scans a document's macros as one more text, in `_loadFile` and in the contents scan. Its findings carry `_source: 'macros'`: their offsets are into the macro text, so the sidebar does not locate them in the view and the reassembled script omits them.
@@ -51,13 +51,13 @@ The five files are in `src/decoders/`.
 
 ### Everything is charged to the budget
 
-One budget per file (`ScriptEval.makeBudget`, reached through `_scriptEvalBudget()`) rides on the root scan's `_finderBudget`. The file's evaluators and all their layers share it. Its limits are `PARSER_LIMITS.SCRIPT_EVAL_*` (`src/constants.js`), mirrored into `src/workers/encoded-worker-shim.js`.
+One budget per file (`ScriptEval.makeBudget`, reached through `_scriptEvalBudget()`) rides on the root scan's `_finderBudget`. Its evaluators and all their layers share it. Its limits are `PARSER_LIMITS.SCRIPT_EVAL_*` (`src/constants.js`), mirrored into `src/workers/encoded-worker-shim.js`.
 
 The script is hostile and its author has read this code. A new built-in:
 
 1. **Pays for its work.** Call `b.work(n)` for every character or slot read or written, not only for the input: a `$'` replacement repeats the subject once per match.
 2. **Checks a result's length against `b.maxString` before building it.**
-3. **Never spreads a script's array into a call.** `f(...a)` fails past about 100,000 items: loop.
+3. **Never spreads a script's array into a call:** `f(...a)` fails past about 100,000 items.
 4. **Stores through the helpers that count memory:** variables through `put` (`setCell` in VBScript), array slots and properties through `store` or `setProp`, new arrays through `newArr`.
 5. **Copies a piece cut from a string** with `ScriptEval.own`: the engine keeps a long piece as a view of the whole string.
 6. **Builds text a piece at a time in a `ScriptEval.TextBuf`.** `s += piece` keeps every piece in memory until the string is read.
@@ -67,7 +67,7 @@ The header of `script-eval.js` says what the memory estimate counts.
 
 ### Branches, loops and errors
 
-The evaluators follow code whose path depends on values they do not know. An arm is code run without knowing whether the script would. What each mechanism guarantees:
+The evaluators follow code whose path depends on values they do not know. An arm is code run without knowing whether the script would. Each mechanism's guarantee:
 
 | Case | Guarantee | Where |
 |---|---|---|
@@ -97,7 +97,7 @@ The evaluators follow code whose path depends on values they do not know. An arm
 ### Which text is JavaScript
 
 1. **The parser decides.** Text runs when it reads as JavaScript (`JsEval.readsAsJs`); text not tagged JavaScript must also hold what only JavaScript writes (`JsEval.jsOnly`).
-2. **Another language never runs, whatever its tag** (`otherSigns`). C# and Java written with `var` read as JavaScript and mean something else.
+2. **Another language never runs, whatever its tag** (`otherSigns`). C# and Java written with `var` read as JavaScript and mean otherwise.
 3. **Size rules count code, not characters** (`ScriptEval.codeSize`).
 4. **A statement the parser cannot read is dropped alone**, and counted.
 5. **Text the token gate let in runs whatever the parser says:** string-building tokens (`JsEval.HINTS`) with the JavaScript tag or JavaScript's signs (`JsEval.looksJs`), such as a short dropper under a line of prose.
@@ -113,14 +113,15 @@ The evaluators follow code whose path depends on values they do not know. An arm
 
 ### Effects and needs
 
-A JScript run's `World` (`makeWorld`) records them.
+A JScript run's `World` records them.
 
 1. **An unknown value carries its origins** (`o`) and how it holds each (`q`); a number made into text only depends on them (`tOf`).
 2. **A statement is content followed to what runs it, in one form** (`statements`), rated by its form (`rating`).
 3. **A command line's program is its first word** (`progWord`); the rest is that program's.
 4. **A file is its path text** (`key`), compared by case and `/` only; known text never reads as unknown (`keyText`).
 5. **Host state (files too) lives in properties** a script cannot write (`comKey`, `filesFs`), so arms put it back.
-6. **The model only adds, and spends none of the file's budget.** It runs after the first's rewrite, where the first met anything of a host (`watch`), on its own parse and allowance (`startModel`). A handler or probed callback is an arm thrown away (`hostCalls`).
+6. **The model only adds, and spends none of the file's budget.** It runs after the first's rewrite, if the first met anything of a host (`watch`), on its own parse and allowance (`startModel`). A layer only it found is a finding, handed to no evaluator (`added`).
+7. **A handler or probed callback is an arm thrown away** (`hostCalls`).
 
 ### The rewrite
 
@@ -132,5 +133,5 @@ A JScript run's `World` (`makeWorld`) records them.
 
 1. **Choose it from counts** of what the JavaScript evaluator loses (`scripts/misc/script_eval_counts.js`).
 2. **Add a unit case** for what it resolves and what it leaves as written: `tests/unit/script-eval.test.js` (VBScript, JavaScript) or `ps-eval.test.js` (PowerShell, cmd.exe).
-3. **Add a hostile case** that makes it loop or grow: `tests/helpers/hostile-scripts.js` (PowerShell, cmd.exe, JavaScript) or `script-eval.test.js` (the others).
+3. **Add a hostile case** that loops or grows: `tests/helpers/hostile-scripts.js` (PowerShell, cmd.exe, JavaScript) or `script-eval.test.js` (the others).
 4. **Run the tests and measures** on [Testing](testing.md#script-evaluator-tests).

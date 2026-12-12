@@ -78,6 +78,7 @@ For JScript run by Windows Script Host, Loupe also follows what the script does 
 - **What other programs do to a file is not judged**, nor what a call Loupe does not follow does (WMI, an archive unpacked).
 - **Two passes.** The decoded layers, the rewritten script and their findings come from a first pass that knows nothing of these objects. What the script does comes from a second pass, which can add a layer and never removes one.
 - **The rewritten script shows what the first pass knows.** A path built by `BuildPath`, or a line read back from a file, stays as written there; **Behaviour** and the findings have it.
+- **A layer only the second pass found is shown, not evaluated further.** Its finding has what its text says; a command line in it is not read by the cmd.exe and PowerShell evaluators.
 - **The second pass has an allowance of its own**, one per file ([limits](../security/script-evaluator-limits.md#what-a-script-reaches)): it takes nothing from what is evaluated after the script. Once it is spent, **Evaluation** says the pass did not run or ended early.
 - **Nothing the second pass holds ends it.** A request not seen sent, a stream not seen open, a value of `null` or `WScript.Quit` never stop it, and a flow behind such a point is still said.
 - **A function handed to a call Loupe does not follow is not run:** a flow it would undo is still said.

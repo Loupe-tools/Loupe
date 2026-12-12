@@ -226,11 +226,16 @@ const ScriptEval = (() => {
         return mb;
       },
       endModel(mb) {
-        const took = Math.max(0, now() - mb.t0);
         this.model.steps -= mb.steps;
-        this.model.ms -= took;
-        this.deadline += took;
-        this.away += took;
+        this.spentAway(Math.max(0, now() - mb.t0));
+      },
+      // Time that went to what only a second evaluation gives (its run,
+      // reading what it found): the allowance's, not this budget's.
+      spentAway(ms) {
+        if (!this.model) this.model = { steps: MODEL_STEPS, ms: MODEL_MS };
+        this.model.ms -= ms;
+        this.deadline += ms;
+        this.away += ms;
       },
     };
     b.deadline = now() + b.ms;
@@ -2102,12 +2107,33 @@ Object.assign(EncodedContentDetector.prototype, {
   // analysis reads as a part not read (`analysisIncomplete`, info: the
   // verdict does not move, the report says the file was not fully read).
   // A plain library stopped or skipped for its size is quiet.
-  _scriptEvalNote(lang, what, why) {
+  // (`second`: a note of a JScript run's second evaluation, which says
+  // what only it would have given. At most two a file, and none of them
+  // takes a place among the file's eight.)
+  _scriptEvalNote(lang, what, why, second) {
     const eb = this._scriptEvalBudget();
     const notes = eb.notes || (eb.notes = []);
     const w = 'the ' + (SCRIPT_LANGS[lang] || SCRIPT_LANGS.js).name + ' evaluation ' + what;
-    if (notes.length >= 8 || notes.some(n => n.what === w)) return;
-    notes.push({ what: w, why: why || '' });
+    if (notes.some(n => n.what === w)) return;
+    let mine = 0;
+    for (const n of notes) if (n.second) mine++;
+    if (second ? mine >= 2 : notes.length - mine >= 8) return;
+    const note = { what: w, why: why || '' };
+    if (second) note.second = true;
+    notes.push(note);
+  },
+
+  // Run `fn`, which reads what only a second evaluation gives (what the
+  // script does, the layers only it found): the time it takes is the
+  // allowance's of the second evaluations, not the evaluators' budget's
+  // nor the finders' clock's (ScriptEval `spentAway`).
+  _scriptEvalAway(fn) {
+    const t0 = ScriptEval.now();
+    try { return fn(); } finally {
+      const took = Math.max(0, ScriptEval.now() - t0);
+      this._scriptEvalBudget().spentAway(took);
+      if (this._finderBudget) this._finderBudget.start += took;
+    }
   },
 
   // An exception out of an evaluator's run. An abort goes on up; the
@@ -2314,7 +2340,21 @@ Object.assign(EncodedContentDetector.prototype, {
   // One finding per evaluated script, its Execute / eval layers under it.
   async _processScriptEvalCandidate(cand, sourceText) {
     if (!cand || typeof cand.deobfuscated !== 'string') return null;
-    const nov = this._scriptEvalNovelty(cand, sourceText);
+    // What only the second evaluation of a JScript run found (`added`:
+    // the last of the candidate's layers and resolved strings, the
+    // layers only it ran and their code) is read apart from the rest,
+    // and for itself alone: each layer becomes a finding with what its
+    // text says, and nothing in it is handed on to an evaluator or a
+    // decoder. Whatever the file evaluates after this script has the
+    // budgets it would have without the second evaluation: the
+    // evaluators' (a command line in such a layer is not read by the
+    // cmd.exe and PowerShell evaluators), the decoders', the finders'
+    // clock (`_scriptEvalAway`) and the room the file's layers have
+    // (`layerRoom`; these layers have a room of their own).
+    const more = cand.added && (cand.added.layers > 0 || cand.added.resolved > 0) ? cand.added : null;
+    const first = more ? Object.assign({}, cand, { layers: cand.layers.slice(0, cand.layers.length - more.layers), resolved: cand.resolved.slice(0, cand.resolved.length - more.resolved) }) : cand;
+    const second = more ? { layers: cand.layers.slice(cand.layers.length - more.layers), resolved: cand.resolved.slice(cand.resolved.length - more.resolved) } : null;
+    const nov = this._scriptEvalNovelty(first, sourceText);
     const built = (cand.layers || []).filter(l => l && l.built).length;
     // A script that reads its property names out of a string table
     // (`window[_0x1a(0x3)]`), or builds its command and member names out
@@ -2330,16 +2370,21 @@ Object.assign(EncodedContentDetector.prototype, {
     // cmd.exe (`Run "powershell -c …"`) is the next layer: read by the
     // cmd.exe reader and the PowerShell evaluator, its finding under this
     // one; what it reveals counts as this script's.
-    const launched = await this._scriptEvalLaunches(cand, sourceText);
+    const launched = await this._scriptEvalLaunches(first, sourceText);
     // What the script was followed doing with a request's answer: run it
     // (`statements`). Said whatever the script hides: a dropper written
     // in plain text says it too.
-    const said = ScriptEval.statements(cand);
     // What it does is said whether or not the evaluation makes a finding
     // (`_scriptEvalBehaviour`): a script whose next stage is in plain
     // text still says what it runs.
-    this._scriptEvalKeepBehaviour(cand, said);
-    const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info') || said.length > 0;
+    // (And what is new in the layers only the second evaluation found.)
+    const { said, nov2 } = this._scriptEvalAway(() => {
+      const st = ScriptEval.statements(cand);
+      this._scriptEvalKeepBehaviour(cand, st);
+      return { said: st, nov2: second ? this._scriptEvalNovelty(second, sourceText) : null };
+    });
+    const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info') || said.length > 0
+      || (!!nov2 && (nov2.iocs.length > 0 || ScriptEval.telling(nov.keywords.concat(nov2.keywords))));
     const tableOnly = !revealed && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
     if (!revealed && !tableOnly) { this._scriptEvalStopNote(cand); return null; }
     const L = SCRIPT_LANGS[cand.lang] || SCRIPT_LANGS.js;
@@ -2354,13 +2399,16 @@ Object.assign(EncodedContentDetector.prototype, {
     // each layer is read for indicators and kept on its finding.
     const eb = this._scriptEvalBudget();
     if (eb.layerRoom === undefined) eb.layerRoom = ScriptEval.LAYER_TEXT;
+    // (The layers only a second evaluation found have a room of their
+    // own, as large, per file.)
+    let room = eb;
     // A layer is named by the language that ran it (`cmd.exe powershell
     // -Command`, then `PowerShell Invoke-Expression` inside it).
     const layerFinding = (l, depth, by) => {
       const LL = (l.lang && SCRIPT_LANGS[l.lang]) || L;
       const runBy = by || L;
-      const t = clip(l.text || l.code || '', Math.max(256, Math.min(max, eb.layerRoom)));
-      eb.layerRoom -= t.length;
+      const t = clip(l.text || l.code || '', Math.max(256, Math.min(max, room.layerRoom)));
+      room.layerRoom -= t.length;
       const b = bytesOf(t);
       // (`marks`: where a layer that runs on into what is not known shows
       // it, `MARK`.)
@@ -2410,7 +2458,12 @@ Object.assign(EncodedContentDetector.prototype, {
         _scriptEval: cand.lang,
       };
     };
-    const layers = (cand.layers || []).map(l => layerFinding(l, 0)).filter(Boolean);
+    const layers = (first.layers || []).map(l => layerFinding(l, 0)).filter(Boolean);
+    if (second && second.layers.length) {
+      room = eb.secondRoom || (eb.secondRoom = { layerRoom: ScriptEval.LAYER_TEXT });
+      for (const f of this._scriptEvalAway(() => second.layers.map(l => layerFinding(l, 0)).filter(Boolean))) layers.push(f);
+      room = eb;
+    }
 
     // What the script built may itself be encoded (a `powershell -enc`
     // command line, a Base64 blob it decodes later): the other decoders
@@ -2440,7 +2493,8 @@ Object.assign(EncodedContentDetector.prototype, {
 
     const bytes = bytesOf(text);
     const iocs = nov.iocs.slice();
-    let severity = tableOnly ? 'info' : this._scriptEvalSeverity(nov.text, iocs, built > 0);
+    if (nov2) for (const i of nov2.iocs) if (!iocs.some(x => x.type === i.type && x.url === i.url)) iocs.push(i);
+    let severity = tableOnly ? 'info' : this._scriptEvalSeverity(nov2 && nov2.text ? nov.text + '\n' + nov2.text : nov.text, iocs, built > 0);
     const inner = layers.concat(launched, nested);
     severity = EncodedContentDetector._propagateInnerFindings(severity, iocs, inner);
     // The download-and-run statement, a detection of its own, rated by
@@ -2499,7 +2553,7 @@ Object.assign(EncodedContentDetector.prototype, {
     if (!said.length && !used && !effects.some(e => e.when !== 'uncalled') && !short) return;
     // (Past a cap, the list is cut: said, as a part not read.)
     const cut = ScriptEval.worldCut(Object.assign({}, cand.worldMore, { statements: said.left || 0 }));
-    if (cut) this._scriptEvalNote(cand.lang, 'listed only part of what the script does', cut);
+    if (cut) this._scriptEvalNote(cand.lang, 'listed only part of what the script does', cut, true);
     const eb = this._scriptEvalBudget();
     const list = eb.behaviours || (eb.behaviours = []);
     if (list.length < 8) list.push(this._scriptEvalBehaviour(cand, said));
