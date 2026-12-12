@@ -6819,11 +6819,18 @@ const JsEval = (() => {
     // put back, whatever way the callback ended, out of its steps too;
     // the functions it made and called are as before, `unCall`; nothing
     // it could not follow is counted, `miss`.)
+    // (The memory count is not put back to what it was before: what the
+    // callback's arm held is given back by the arm itself, out of its
+    // steps too (`runArm`), and what is left counted is what any call
+    // leaves, an array it made, as much when it ends as when it is
+    // stopped. A count put back would also take off what the arms
+    // around it hold of the objects it touched, which they give back
+    // themselves when they end: counted twice off, the count would run
+    // under what the evaluation holds.)
     probe(f, args) {
       if (this.probing || this.specDepth >= SPEC_MAX - 2 || this.callDepth >= MAX_CALL_DEPTH - 2) return NO_VAL;
       const fr = this.frame, mr = fr.maybeRet, ex = fr.exits;
       const was = PROBE_KEEP.map(k => this[k]);
-      const mem = this.b.mem;
       const layers = this.layerStack.length, rets = this.retJs.length, made = this.made.length;
       const log = this.callLog;
       const out = { v: NO_VAL };
@@ -6844,9 +6851,6 @@ const JsEval = (() => {
         if (this.retJs.length > rets) this.retJs.length = rets;
         if (this.made.length > made) this.made.length = made;
         fr.maybeRet = mr; fr.exits = ex;
-        // (Stopped in the middle, its calls gave back nothing of what
-        // they held: the evaluation holds what it held before it.)
-        if (short) this.b.mem = mem;
       }
       return short ? NO_VAL : out.v;
     }
@@ -9308,7 +9312,8 @@ const JsEval = (() => {
   // `worldMore`), and a layer it ran that the first did not (a script
   // that reads its own text, an answer read back and decoded), added
   // after the first's (`added`: how many of the run's layers and
-  // resolved strings are its own). It never takes anything from the first's result:
+  // resolved strings are its own). It never takes anything from the
+  // first's result:
   // it runs after the first is written back, on programs read again, on
   // a budget of its own drawn from the file's allowance for second
   // evaluations (script-eval.js, `startModel`: its own steps and time,
