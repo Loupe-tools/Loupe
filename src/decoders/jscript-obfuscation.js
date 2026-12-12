@@ -247,6 +247,8 @@ const JsEval = (() => {
   // Steps a callback may take when it is run to see what it gives
   // (`ModelVm.probe`).
   const PROBE_STEPS = 20000;
+  // Where the evaluation stands, put back after such a callback.
+  const PROBE_KEEP = ['callDepth', 'layerDepth', 'loopDepth', 'specDepth', 'frame', 'depth', 'writes', 'thrown', 'journal', 'unfollowed', 'excArm', 'excSeen', 'finDepth', 'loopsCut', 'armsSkipped', 'failO', 'failNum', 'stopped'];
   // A host object's own value (a folder object's path, read when it is
   // joined to text), and the state its model keeps, under names a
   // script's own cannot be (`comKey`).
@@ -6812,15 +6814,22 @@ const JsEval = (() => {
     // inside another, not past the arms' depth. Nothing it does is
     // listed: a host object it reaches ends it. NO_VAL when it gave
     // nothing that can be said.
+    // (It leaves no trace: where the evaluation stands, PROBE_KEEP, is
+    // put back, whatever way the callback ended, out of its steps too;
+    // the functions it made and called are as before, `unCall`; nothing
+    // it could not follow is counted, `miss`.)
     probe(f, args) {
       if (this.probing || this.specDepth >= SPEC_MAX - 2 || this.callDepth >= MAX_CALL_DEPTH - 2) return NO_VAL;
-      const fr = this.frame, mr = fr.maybeRet, ex = fr.exits, t0 = this.thrown, fo = this.failO, fn = this.failNum, d0 = this.depth;
+      const fr = this.frame, mr = fr.maybeRet, ex = fr.exits;
+      const was = PROBE_KEEP.map(k => this[k]);
+      const layers = this.layerStack.length, rets = this.retJs.length, made = this.made.length;
       const log = this.callLog;
       const out = { v: NO_VAL };
+      let short = true;
       this.probing = true;
       this.callLog = [];
       try {
-        this.b.capped(PROBE_STEPS, () => {
+        short = this.b.capped(PROBE_STEPS, () => {
           const v = this.runArm({ k: 'xprobe', f, args, node: f.node, out }, this.global, () => {});
           this.b.release(v.n * SLOT_BYTES);
           for (const x of v.objs.values()) this.b.release(x.held);
@@ -6828,11 +6837,17 @@ const JsEval = (() => {
       } finally {
         this.unCall(log);
         this.probing = false;
-        this.depth = d0;
-        fr.maybeRet = mr; fr.exits = ex; this.thrown = t0; this.failO = fo; this.failNum = fn;
+        PROBE_KEEP.forEach((k, i) => { this[k] = was[i]; });
+        if (this.layerStack.length > layers) this.layerStack.length = layers;
+        if (this.retJs.length > rets) this.retJs.length = rets;
+        if (this.made.length > made) this.made.length = made;
+        fr.maybeRet = mr; fr.exits = ex;
       }
-      return out.v;
+      return short ? NO_VAL : out.v;
     }
+
+    // (Not while a callback runs to see what it gives: `probe`.)
+    miss(node, name) { if (this.probing) this.mayThrow(); else super.miss(node, name); }
 
     // The functions an arm thrown away called are not called: their
     // counts go back, so each is still visited at the end as a function

@@ -90,6 +90,7 @@ const OVERRIDES = {
   lose: '7ae1280cfdb3',
   makeFunctionFromStrings: '6bd3931822f3',
   method: '0a780204bd74',
+  miss: 'b91a331082a4',
   newHost: '0f7f375d9cf1',
   partial: '4725238008b7',
   prim0: '7ea19651a66b',
