@@ -1522,6 +1522,32 @@ test('two evaluations: any member of WScript, in any case and through an alias, 
   for (const t of ['var w = WScript; var a = "x" + "y";', 'var s = "WScript.Echo"; var a = s.length;', 'var a = "ht" + "tp://marker.example.invalid/"; document.title = a;']) assert.equal(run(t).r.model.skipped, true, t);
 });
 
+test('hostile: many scripts in one file, each second evaluation spending what it is given, spend one allowance between them', async () => {
+  const { SCAN } = require('../helpers/hostile-scripts.js');
+  for (const name of ['sixteen scripts in Base64, each second evaluation spending its steps', 'sixteen scripts in Base64, each second evaluation spending its time']) {
+    const src = SCAN[name].src();
+    const d = new L.EncodedContentDetector();
+    const real = L.JsEval.run;
+    const models = [];
+    L.JsEval.run = (s, b, p, o) => { const r = real(s, b, p, o); models.push(r[0].model); return r; };
+    const t0 = Date.now();
+    try { await d.scan(src, new TextEncoder().encode(src), { fileType: 'js', formatTag: 'js' }); } finally { L.JsEval.run = real; }
+    const ms = Date.now() - t0;
+    const b = d._finderBudget.scriptEval;
+    // Each of them asks for a second evaluation; those that ran took the
+    // allowance's steps and time at most between them (a charge and a
+    // reading of the clock past the end apart), whatever the file's own
+    // budget had left, and the rest say they did not run.
+    assert.ok(models.filter(m => m && m.ran).length >= 1, name + ' ' + JSON.stringify(models));
+    assert.ok(models.filter(m => m && !m.skipped).length >= 8, name + ' ' + JSON.stringify(models));
+    assert.ok(models.some(m => m && m.stopped && /^not run: the allowance|budget/.test(m.stopped)), name + ' ' + JSON.stringify(models));
+    assert.ok(5000000 - b.model.steps <= 5000000 + 70000, name + ' ' + b.model.steps);
+    assert.ok(b.away <= 1000 + 1000, name + ' ' + b.away);
+    assert.ok(ms < b.ms + 1000 + 3000, name + ' took ' + ms + ' ms');
+    assert.ok(b.mem <= b.maxMem, name);
+  }
+});
+
 test('hostile: a callback run to see what it gives, stopped at the end of its steps, holds nothing after', () => {
   const T = 'var t = x.responseText;\n';
   // Each time it is asked, the callback fills an array and then never
