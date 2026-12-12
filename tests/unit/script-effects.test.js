@@ -1309,7 +1309,8 @@ test('two evaluations: the second runs on what the first left of the budget, giv
   assert.match(String(tight.r.model.stopped), /step budget/);
   assert.deepEqual(tight.said, []);
   // The first spends the budget: the second does not run, and says so.
-  const none = run(src, { budget: { maxSteps: Math.floor(off.b.steps / 2) } });
+  const long = HOST2 + 'var q = 0; for (var i = 0; i < 2000; i++) q += i;\n' + XHR + 'eval(x.responseText);';
+  const none = run(long, { budget: { maxSteps: Math.floor(run(long, { model: false }).b.steps / 2) } });
   assert.match(String(none.r.stopped), /step budget/);
   assert.equal(none.r.model.ran, false);
   assert.match(none.r.model.stopped, /^not run: step budget/);
