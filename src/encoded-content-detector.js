@@ -376,6 +376,13 @@ class EncodedContentDetector {
     // count on it too; its clock starts after them.
     const isRootScan = !this._finderBudget;
     if (isRootScan) this._finderBudget = { start: 0, ms: 0, exhausted: false, reason: null };
+    // The file itself, for a script that reads its own text
+    // (jscript-obfuscation.js, `WScript.ScriptFullName`): the root text
+    // and its bytes; a decoded layer is not the file.
+    if (isRootScan && typeof textContent === 'string' && rawBytes instanceof Uint8Array) {
+      this._finderBudget.selfText = textContent;
+      this._finderBudget.selfBytes = rawBytes;
+    }
 
     // ── Primary finders: tight patterns, always run. ────────────────────
 
@@ -786,14 +793,19 @@ class EncodedContentDetector {
       const result = await this._processCommandObfuscation(cand);
       if (result) findings.push(result);
     }
-    const asWritten = [];
+    // (`asFirst`: each as it would be without the second evaluation of
+    // a JScript run, `_asFirst`, script-eval.js; what the second reading
+    // below is compared with, so it keeps what it would keep without.)
+    const asWritten = [], asFirst = [];
+    const firstOf = (f) => (f._asFirst === undefined ? f : f._asFirst);
     for (const cand of vbsEvalCandidates.concat(jsEvalCandidates, psEvalCandidates, cmdEvalCandidates)) {
       const result = await this._processScriptEvalCandidate(cand, textContent);
-      if (result) { findings.push(result); asWritten.push(result); }
+      if (result) { findings.push(result); asWritten.push(result); if (firstOf(result)) asFirst.push(firstOf(result)); }
     }
     // The evaluators' stops and skips that no finding shows (script-eval.js).
     if (isRootScan && typeof this._scriptEvalIncomplete === 'function') {
       for (const stub of this._scriptEvalIncomplete()) findings.push(stub);
+      for (const stub of this._scriptEvalBehaviourStubs()) findings.push(stub);
     }
     for (const cand of compressedCandidates) {
       const result = await this._processCompressedCandidate(cand, rawBytes);
@@ -840,6 +852,7 @@ class EncodedContentDetector {
         findings.push(stub);
       } else {
         const notesBefore = (eb && eb.notes) ? eb.notes.length : 0;
+        const doneBefore = (eb && eb.behaviours) ? eb.behaviours.length : 0;
         const vbsCutCandidates = (typeof this._findVbsObfuscationCandidates === 'function')
           ? _runLangFinder(this._findVbsObfuscationCandidates, ['vbs', 'vba'], VBS_LAUNCH, cutText)
           : [];
@@ -848,11 +861,16 @@ class EncodedContentDetector {
           : [];
         for (const cand of vbsCutCandidates.concat(jsCutCandidates)) {
           const result = await this._processScriptEvalCandidate(cand, cutText);
-          if (result && !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
+          if (!result) continue;
+          // (Kept where it would be without the second evaluation, or
+          // where it says more than a finding of the first reading.)
+          const r1 = firstOf(result);
+          if ((r1 && !EncodedContentDetector._sameOrLess(r1, asFirst)) || !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
         }
         if (!budgetSaid && budget.reason) findings.push(budgetStub());
         if (typeof this._scriptEvalIncomplete === 'function') {
           for (const stub of this._scriptEvalIncomplete().slice(notesBefore)) findings.push(stub);
+          for (const stub of this._scriptEvalBehaviourStubs(doneBefore)) findings.push(stub);
         }
       }
     }
@@ -915,8 +933,9 @@ class EncodedContentDetector {
     for (const f of findings) {
       if (!f || typeof f !== 'object') continue;
       // Always retain the secondary-scan diagnostic stub, and the script
-      // evaluators' notes of what they did not finish.
-      if (f.encoding === 'finder-budget' || f._incomplete) {
+      // evaluators' notes of what they did not finish and of what a
+      // script does.
+      if (f.encoding === 'finder-budget' || f._incomplete || f._behaviour) {
         kept.push(f);
         continue;
       }

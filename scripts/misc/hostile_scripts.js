@@ -14,8 +14,10 @@
 // (`systemd-run --user --scope -p MemoryMax=…` when it is available, so a
 // case that runs away is killed instead of the session) and
 // `/usr/bin/time` reports its peak resident memory. A case passes when
-// the scan takes under 2.5 s and the process stays under 150 MB above a
-// process that loads the decoders and scans nothing.
+// the scan takes under 2.5 s (3.5 s where JavaScript is evaluated: the
+// second evaluation's allowance of a second is its own) and the process
+// stays under 150 MB above a process that loads the decoders and scans
+// nothing.
 
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
@@ -65,13 +67,14 @@ function all() {
     for (const name of Object.keys(table)) {
       const r = run(lang, name);
       const over = r.peakKB ? Math.round((r.peakKB - base.peakKB) / 1024) : null;
-      const ok = r.status === 0 && r.res && r.res.ms < 2500 && over !== null && over < 150;
+      const limit = lang === 'js' || (lang === 'scan' && table[name].tag === 'js') ? 3500 : 2500;
+      const ok = r.status === 0 && r.res && r.res.ms < limit && over !== null && over < 150;
       rows.push({ lang, name, ms: r.res ? r.res.ms : null, over, stopped: r.res ? r.res.stopped : 'exit ' + r.status, ok });
       console.log((ok ? 'ok  ' : 'FAIL') + '  ' + lang.padEnd(4) + name.padEnd(48) + String(r.res ? r.res.ms : '-').padStart(6) + ' ms' + String(over === null ? '-' : over).padStart(6) + ' MB  ' + (r.res ? (r.res.stopped || 'finished') + ' (' + r.res.r + ')' : 'exit ' + r.status));
     }
   }
   const bad = rows.filter(r => !r.ok);
-  console.log('\n' + rows.length + ' cases, ' + bad.length + ' over 2.5 s or 150 MB');
+  console.log('\n' + rows.length + ' cases, ' + bad.length + ' over 2.5 s (3.5 s for JavaScript) or 150 MB');
   if (bad.length) process.exitCode = 1;
 }
 

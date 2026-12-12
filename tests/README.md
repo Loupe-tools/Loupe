@@ -244,7 +244,9 @@ node scripts/misc/hostile_scripts.js --all
 
 runs each through the whole decoder pass in a process of its own, under
 a memory cap (`systemd-run` when there is one), and reports its time and
-peak memory against 2.5 s and 150 MB above a process that scans nothing.
+peak memory against 2.5 s (3.5 s where JavaScript is evaluated: the
+second evaluation's allowance is its own) and 150 MB above a process that
+scans nothing.
 
 ### Regular expressions on long runs — `regex-linear.test.js`, `hostile-runs.test.js`
 
