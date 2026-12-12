@@ -9430,12 +9430,22 @@ const JsEval = (() => {
     const met = { model: false, strong: false, vm };
     const newHost = vm.newHost, hostGet = vm.hostGet;
     // (Once more than those is met there is nothing more to watch for:
-    // the methods are the class's again.)
-    const strong = () => { met.model = true; met.strong = true; delete vm.newHost; delete vm.hostGet; };
+    // the methods are the class's again. They are written back, never
+    // deleted: a property deleted from the evaluation's object makes
+    // every read of it slower for the rest of the run, and a first
+    // evaluation slower than it is without the watcher stops at its
+    // deadline where it would have ended.)
+    const strong = () => { met.model = true; met.strong = true; vm.newHost = newHost; vm.hostGet = hostGet; };
+    // (The member of `WScript` last seen to be a plain one: a loop that
+    // prints is not asked again each time round.)
+    let plain = null;
     vm.newHost = function (name) { strong(); return newHost.call(this, name); };
     vm.hostGet = function (o, key, node) {
-      if (o.name === 'wscript') { if (typeof key === 'string' && WSH_PLAIN.has(key.toLowerCase())) met.model = true; else strong(); }
-      else if (key === 'eval' && (o.name === 'window' || o.name === 'global')) strong();
+      if (o.name === 'wscript') {
+        if (key !== plain) {
+          if (typeof key === 'string' && WSH_PLAIN.has(key.toLowerCase())) { met.model = true; plain = key; } else strong();
+        }
+      } else if (key === 'eval' && (o.name === 'window' || o.name === 'global')) strong();
       return hostGet.call(this, o, key, node);
     };
     return met;

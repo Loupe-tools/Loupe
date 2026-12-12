@@ -124,3 +124,18 @@ test('Vm names nothing of the host model', () => {
   assert.ok(!MODEL.has('constructor'));
   assert.ok(MODEL.has('modelInit') && /this\.modelInit\(\);/.test(MODEL.get('installGlobals')));
 });
+
+// The watcher of the first evaluation (`watch`) puts two functions on
+// the evaluation's object and takes them off again by writing the
+// class's back. It never deletes one: an object a property was deleted
+// from is read more slowly from then on (the engine keeps it as a
+// dictionary), and a first evaluation slower than `Vm` alone stops at
+// its deadline where `Vm` alone would have ended.
+test('the watcher of the first evaluation deletes nothing from the evaluation\'s object', () => {
+  const s = SRC.indexOf('  function watch(vm) {');
+  assert.ok(s >= 0);
+  const e = SRC.indexOf('  }', s + 1);
+  const body = SRC.slice(s, e + 1).join('\n');
+  assert.ok(/vm\.newHost = newHost; vm\.hostGet = hostGet;/.test(body), 'the class\'s methods are written back');
+  assert.ok(!/\bdelete\b/.test(body.replace(/\/\/.*$/gm, '')), 'watch deletes a property');
+});
