@@ -217,6 +217,9 @@ class App {
         return;
       }
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.altKey || e.ctrlKey || e.metaKey) return;
+      // A scratchpad has no sidebar (`body.has-scratchpad` hides it), and
+      // takes its own keys (_scratchKey); the page's other letters stay.
+      if (this._scratchCurrent && (e.key === 's' || e.key === 'S')) return;
       if (e.key === 's' || e.key === 'S') this._toggleSidebar();
       else if (e.key === 'y' || e.key === 'Y') this._openYaraDialog();
       else if (e.key === 'n' || e.key === 'N') this._openSettingsDialog('nicelists');

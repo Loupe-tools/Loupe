@@ -147,3 +147,5 @@ A shortcut of one key, such as `S` or `,`, works when the cursor is not in a tex
 | `Enter` or `Space` | In an archive tree: open the file, or open and close the folder |
 | Arrow keys | In the **Workspace** menu: move through the tiles |
 | `Ctrl+F` | In a row's drawer: go to **Search in row…** |
+
+The [scratchpad](scratchpad.md#undo-and-keys) has keys of its own; `S` does nothing there.

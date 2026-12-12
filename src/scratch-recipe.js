@@ -40,6 +40,10 @@
 // layers they found as ordinary steps (see there). `hints(value)` says
 // which operations would make the value read better.
 //
+// `history()`, `record`, `undo`, `redo`: the recipe's undo history (see
+// "History" below). It holds the steps as they were before each change,
+// never the text typed into the input.
+//
 // No DOM. Needs constants.js and scratch-ops.js.
 // ════════════════════════════════════════════════════════════════════════════
 
@@ -78,6 +82,13 @@ const ScratchRecipe = (() => {
     const at = index == null ? recipe.steps.length : Math.max(0, Math.min(recipe.steps.length, index));
     recipe.steps.splice(at, 0, st);
     return st;
+  }
+
+  // Why `op` cannot be added to `recipe`, or null when it can.
+  function addError(recipe, op) {
+    if (!O().BY_ID.get(op)) return 'Unknown operation: ' + op;
+    if (recipe.steps.length >= MAX_STEPS()) return 'A recipe holds at most ' + MAX_STEPS() + ' steps.';
+    return null;
   }
 
   function indexOf(recipe, id) {
@@ -124,9 +135,8 @@ const ScratchRecipe = (() => {
     const sp = step.edit.splices;
     // Typing on: the new splice starts where the last one's insertion
     // ended and removes nothing of the text before it. One splice.
-    const last = sp[sp.length - 1];
-    if (last && !d.del && d.at === last.at + last.ins.length && d.ins.length < 200 && last.ins.length < 4000) {
-      last.ins += d.ins;
+    if (joins(step, d)) {
+      sp[sp.length - 1].ins += d.ins;
     } else {
       sp.push(d);
       if (sp.length > MAX_SPLICES) sp.shift();
@@ -139,6 +149,19 @@ const ScratchRecipe = (() => {
     step.edit.splices.pop();
     if (!step.edit.splices.length) step.edit = null;
     return true;
+  }
+
+  // Would recording the change `before` -> `after` on `step` join its
+  // last splice (typing on) rather than add a new one?
+  function editJoins(step, before, after) {
+    const d = diff(before, after);
+    return !!d && joins(step, d);
+  }
+
+  function joins(step, d) {
+    const sp = step.edit && step.edit.splices;
+    const last = sp && sp[sp.length - 1];
+    return !!last && !d.del && d.at === last.at + last.ins.length && d.ins.length < 200 && last.ins.length < 4000;
   }
 
   // Where `needle` is in `hay`, nearest to `near`, or -1.
@@ -624,9 +647,242 @@ const ScratchRecipe = (() => {
     return r;
   }
 
+  // ── History: undo and redo of changes to the steps ────────────────────
+  //
+  //   h = { past: [entry], future: [entry], bytes, burst }
+  //   entry = { label, about, at, steps: [step copy], input?, bytes }
+  //
+  // An entry is the steps as they were before a change (a deep copy of
+  // each: id, op, params, enabled, scope, edit), with a label for it
+  // ("remove step 3, XOR with a key"), the step it was about (`about`, an
+  // id) and the place to go to when that step is not there (`at`, an
+  // index; -1 the input). The view records an entry just
+  // before it makes each change; `undo` puts the steps back as the entry
+  // has them and keeps the steps it replaced as an entry of `future`,
+  // which `redo` puts back the same way. A new entry empties `future`.
+  //
+  // The input is in no entry, and undo never changes it: what was typed
+  // there is the field's own to undo. The exception is an input replaced
+  // whole (a file loaded, a paste on the page): its entry is recorded with
+  // `{ input: true }` and holds the input it replaced, by reference; undo
+  // puts that back and its `future` entry holds the input undo replaced.
+  //
+  // Restoring keeps the live step objects whose id is in the entry (their
+  // fields are written in place), so whatever holds a step (a card)
+  // still holds it; a step the entry has and the recipe lost comes back
+  // with its id.
+  //
+  // Bounds, over `past` and `future` together: HISTORY_MAX entries, and
+  // SCRATCH_HISTORY_BYTES for what they hold, counted as they hold it:
+  // every string (2 bytes a UTF-16 unit: the label, each parameter's
+  // key and value, a scope's text, each splice's text) and byte array (a
+  // replaced input of bytes, a parameter of bytes), and 16 bytes for any
+  // other value or object. Nothing is shared between entries in the
+  // count, so it is never under what they hold. A new change, and a
+  // redo, keep their entry by dropping the oldest entries of `past` past
+  // either bound: one for one past HISTORY_MAX (the history is of the
+  // last 100 changes), and those the byte budget drops are counted
+  // (`dropped`) for the view to say. An undo drops no entry of `past`:
+  // its redo entry is kept only when it fits beside all the history
+  // holds (see `step`). An entry that does not fit alone is not kept, and
+  // then neither is any entry before it (undoing one of them would undo
+  // the change that was not kept with it): `record` says so (`kept:
+  // false`), and the change is made all the same. An undo or a redo
+  // whose own entry cannot be kept drops it and the entries behind it on
+  // its side (they cannot be reached without it), never one of the other
+  // side, and says how many (`kept: false`, `lost`; see `step`).
+  //
+  // A burst (`opts.burst`, a key such as one field of one step): changes
+  // recorded one after another with the same key make one entry, the
+  // first one's. Any other entry, an undo or a redo ends it, and so does
+  // `endBurst` (the field lost focus).
+
+  const HISTORY_MAX = 100;
+  const HISTORY_BYTES = () => (typeof PARSER_LIMITS !== 'undefined' && PARSER_LIMITS.SCRATCH_HISTORY_BYTES) || 64 * 1024 * 1024;
+  const SLOT = 16;
+
+  function history() {
+    return { past: [], future: [], bytes: 0, burst: null };
+  }
+
+  // A deep copy of plain data (a step's params, scope or edit), adding
+  // what it holds to `acc.n`. Anything that is not a string, a byte
+  // array, an array or a plain object is kept as it is.
+  function copyData(v, acc, depth) {
+    if (typeof v === 'string') { acc.n += 2 * v.length; return v; }
+    if (v === null || typeof v !== 'object') { acc.n += SLOT; return v; }
+    if (depth > 32) throw new Error('The step holds data nested too deep to keep in the undo history.');
+    if (v instanceof Uint8Array) { acc.n += SLOT + v.length; return v.slice(); }
+    if (Array.isArray(v)) {
+      acc.n += SLOT;
+      const out = new Array(v.length);
+      for (let i = 0; i < v.length; i++) out[i] = copyData(v[i], acc, depth + 1);
+      return out;
+    }
+    if (Object.prototype.toString.call(v) !== '[object Object]') { acc.n += SLOT; return v; }
+    acc.n += SLOT;
+    const out = {};
+    for (const k of Object.keys(v)) {
+      acc.n += 2 * k.length;
+      out[k] = copyData(v[k], acc, depth + 1);
+    }
+    return out;
+  }
+
+  // What a value of the recipe (the input) holds, in bytes.
+  function valueBytes(v) {
+    if (!v) return SLOT;
+    if (O().isBytes(v)) return SLOT + v.bytes.length;
+    return SLOT + 2 * String(v.text).length;
+  }
+
+  // The recipe's steps as an entry.
+  function snapshot(recipe, label, about, at, withInput) {
+    const acc = { n: SLOT + 2 * String(label).length };
+    const steps = recipe.steps.map(st => {
+      acc.n += SLOT;
+      return {
+        id: st.id,
+        op: copyData(st.op, acc, 0),
+        params: copyData(st.params, acc, 0),
+        enabled: st.enabled !== false,
+        scope: copyData(st.scope || null, acc, 0),
+        edit: copyData(st.edit || null, acc, 0),
+      };
+    });
+    const e = { label: String(label), about: about == null ? null : about, at: at == null ? -1 : at, steps, bytes: 0 };
+    if (withInput) { e.input = recipe.input; acc.n += valueBytes(recipe.input); }
+    e.bytes = acc.n;
+    return e;
+  }
+
+  // Put the steps of `e` (and its input, if it holds one) into `recipe`.
+  function restore(recipe, e) {
+    const live = new Map(recipe.steps.map(st => [st.id, st]));
+    const steps = e.steps.map(c => {
+      const st = live.get(c.id) || { id: c.id };
+      st.op = c.op;
+      st.params = c.params;
+      st.enabled = c.enabled;
+      st.scope = c.scope;
+      st.edit = c.edit;
+      return st;
+    });
+    recipe.steps.splice(0, recipe.steps.length, ...steps);
+    for (const st of steps) if (st.id >= recipe.seq) recipe.seq = st.id + 1;
+    if ('input' in e) recipe.input = e.input;
+  }
+
+  const total = (h) => h.past.length + h.future.length;
+
+  // Drop the oldest entries of `past`, all but the newest `keep`, until
+  // both bounds hold. Returns how many the byte budget dropped: those
+  // the bound of entries drops first (one for one) are not counted, and
+  // only then do entries go for the bytes. Dropping by both in one loop
+  // would drop the same entries; this tells the two apart.
+  function trim(h, keep) {
+    const k = keep || 0;
+    const max = HISTORY_BYTES();
+    while (total(h) > HISTORY_MAX && h.past.length > k) h.bytes -= h.past.shift().bytes;
+    let dropped = 0;
+    while (h.bytes > max && h.past.length > k) { h.bytes -= h.past.shift().bytes; dropped++; }
+    return dropped;
+  }
+
+  function clear(h) {
+    h.past.length = 0;
+    h.future.length = 0;
+    h.bytes = 0;
+  }
+
+  // Record the recipe as it is, before a change: `opts.about` (the id of
+  // the step it is about), `opts.at` (the place without it), `opts.input`
+  // (the change replaces the input whole), `opts.burst` (see above).
+  // Returns { kept, joined, entry, dropped }: `kept` false when the
+  // entry does not fit the bounds even alone, and the history is then
+  // empty; `dropped`, how many of the oldest entries the byte budget
+  // made go to keep it.
+  function record(h, recipe, label, opts) {
+    const o = opts || {};
+    for (const e of h.future) h.bytes -= e.bytes;
+    h.future.length = 0;
+    if (o.burst != null && h.burst === o.burst && h.past.length) return { kept: true, joined: true, entry: h.past[h.past.length - 1], dropped: 0 };
+    h.burst = o.burst == null ? null : o.burst;
+    let e;
+    try {
+      e = snapshot(recipe, label, o.about, o.at, !!o.input);
+    } catch (_) {
+      e = null;
+    }
+    if (!e || e.bytes > HISTORY_BYTES()) {
+      clear(h);
+      h.burst = null;
+      return { kept: false, joined: false, entry: null, dropped: 0 };
+    }
+    h.past.push(e);
+    h.bytes += e.bytes;
+    const dropped = trim(h, 1);
+    return { kept: true, joined: false, entry: e, dropped };
+  }
+
+  // Move the newest entry of `from` to `to`, by way of the recipe: the
+  // entry's steps go into the recipe and the recipe's steps, as they
+  // were, become the entry pushed on `to`. Returns null when `from` is
+  // empty, else { label, about, at, input, kept, lost, dropped } (`kept`
+  // false: the entry for `to` could not be kept, and neither could the
+  // `lost` entries of `to` behind it, which cannot be reached without
+  // it; `dropped`: the oldest entries of `past` the byte budget made go
+  // on a redo).
+  //
+  // An undo costs no undo entry: its redo entry is kept only when it
+  // fits beside every entry the history holds (the undo entries left
+  // and the redo entries). A redo keeps its undo entry when it fits
+  // beside every redo entry left, and then the oldest entries of `past`
+  // go, as for `record`, until the bounds hold. An entry not kept goes
+  // with all of `to`, and nothing of `from` goes.
+  function step(h, recipe, from, to) {
+    h.burst = null;
+    const e = from.pop();
+    if (!e) return null;
+    h.bytes -= e.bytes;
+    let back = null;
+    try {
+      back = snapshot(recipe, e.label, e.about, e.at, 'input' in e);
+    } catch (_) {
+      back = null;
+    }
+    restore(recipe, e);
+    const out = { label: e.label, about: e.about, at: e.at, input: 'input' in e, kept: true, lost: 0, dropped: 0 };
+    const undoing = to === h.future;
+    // What must fit beside `back`: on an undo all the history holds, on
+    // a redo the redo entries left (the undo entries below may go).
+    let fixed = 0, count = 0;
+    if (undoing) { fixed = h.bytes; count = total(h); } else { for (const x of h.future) fixed += x.bytes; count = h.future.length; }
+    if (back && fixed + back.bytes <= HISTORY_BYTES() && count + 1 <= HISTORY_MAX) {
+      to.push(back);
+      h.bytes += back.bytes;
+      // Only entries of `past` below `back` go: what is left fits.
+      if (!undoing) out.dropped = trim(h, 1);
+      return out;
+    }
+    out.kept = false;
+    out.lost = to.length;
+    for (const x of to) h.bytes -= x.bytes;
+    to.length = 0;
+    return out;
+  }
+
+  function undo(h, recipe) { return step(h, recipe, h.past, h.future); }
+  function redo(h, recipe) { return step(h, recipe, h.future, h.past); }
+
+  function endBurst(h, key) {
+    if (key == null || h.burst === key) h.burst = null;
+  }
+
   return {
-    create, addStep, removeStep, moveStep, indexOf, makeStep,
-    diff, recordEdit, undoEdit, applyEdits,
+    create, addStep, addError, removeStep, moveStep, indexOf, makeStep,
+    diff, recordEdit, undoEdit, applyEdits, editJoins,
+    history, record, undo, redo, endBurst, HISTORY_MAX,
     run, runStep, firstToRun, valueAt, auto, hints, toJSON, fromJSON, sig,
   };
 })();

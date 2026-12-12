@@ -76,7 +76,7 @@ A scratchpad is a piece of text or bytes and a recipe: steps applied to it in or
 | File | What it holds |
 |---|---|
 | `src/scratch-ops.js` (`ScratchOps`) | The operations: pure functions from text or bytes to text or bytes |
-| `src/scratch-recipe.js` (`ScratchRecipe`) | The recipe engine, pure as well: `run(recipe, prev)` applies the steps, reusing the result of an unchanged step on an unchanged input; `auto(value)` turns what the decoders find into steps |
+| `src/scratch-recipe.js` (`ScratchRecipe`) | The recipe engine, pure as well: `run(recipe, prev)` applies the steps, reusing the result of an unchanged step on an unchanged input; `auto(value)` turns what the decoders find into steps; `record`, `undo`, `redo` keep the undo history |
 | `src/app/app-scratchpad.js` | The view |
 
 - Its limits are `PARSER_LIMITS.SCRATCH_*`: [Scratchpad](../security/scan-and-tool-limits.md#scratchpad).
@@ -108,3 +108,5 @@ A scratchpad is a piece of text or bytes and a recipe: steps applied to it in or
 8. **A handler finds its step's index when it runs** (`_scratchIndex`), not when it was built. `_scratchPaintResult` writes whatever shows a card's position: its number and the labels with it.
 9. **A step's state goes in the card's foot** (`.sp-out-bar`), under the output. Nothing above the output changes with it, so the output does not move.
 10. **An output box fits its text, 3 to 16 lines** (`_scratchFit`), after a pause in typing and when a run changes its text. Never on focus.
+11. **Record a history entry before each change to the steps** (`_scratchMark`, `ScratchRecipe.record`). Undo and redo restore the steps in place (`_scratchUndo`): cards follow by step id, and the chain re-runs through `_scratchRun`.
+12. **The scratchpad's keys are one listener on the document** (`_scratchKey`), added by `_scratchShow` and removed by `_scratchHide`. A key that types in the focused field is never one of them; `_scratchIsMac` is the one test for macOS.
