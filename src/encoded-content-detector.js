@@ -793,10 +793,14 @@ class EncodedContentDetector {
       const result = await this._processCommandObfuscation(cand);
       if (result) findings.push(result);
     }
-    const asWritten = [];
+    // (`asFirst`: each as it would be without the second evaluation of
+    // a JScript run, `_asFirst`, script-eval.js; what the second reading
+    // below is compared with, so it keeps what it would keep without.)
+    const asWritten = [], asFirst = [];
+    const firstOf = (f) => (f._asFirst === undefined ? f : f._asFirst);
     for (const cand of vbsEvalCandidates.concat(jsEvalCandidates, psEvalCandidates, cmdEvalCandidates)) {
       const result = await this._processScriptEvalCandidate(cand, textContent);
-      if (result) { findings.push(result); asWritten.push(result); }
+      if (result) { findings.push(result); asWritten.push(result); if (firstOf(result)) asFirst.push(firstOf(result)); }
     }
     // The evaluators' stops and skips that no finding shows (script-eval.js).
     if (isRootScan && typeof this._scriptEvalIncomplete === 'function') {
@@ -857,7 +861,11 @@ class EncodedContentDetector {
           : [];
         for (const cand of vbsCutCandidates.concat(jsCutCandidates)) {
           const result = await this._processScriptEvalCandidate(cand, cutText);
-          if (result && !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
+          if (!result) continue;
+          // (Kept where it would be without the second evaluation, or
+          // where it says more than a finding of the first reading.)
+          const r1 = firstOf(result);
+          if ((r1 && !EncodedContentDetector._sameOrLess(r1, asFirst)) || !EncodedContentDetector._sameOrLess(result, asWritten)) findings.push(result);
         }
         if (!budgetSaid && budget.reason) findings.push(budgetStub());
         if (typeof this._scriptEvalIncomplete === 'function') {

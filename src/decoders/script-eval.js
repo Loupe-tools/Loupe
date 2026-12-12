@@ -2482,6 +2482,7 @@ Object.assign(EncodedContentDetector.prototype, {
       };
     };
     const layers = (first.layers || []).map(l => layerFinding(l, 0)).filter(Boolean);
+    const layers1 = layers.length;
     if (second && second.layers.length) {
       room = eb.secondRoom || (eb.secondRoom = { layerRoom: ScriptEval.LAYER_TEXT });
       for (const f of this._scriptEvalAway(() => second.layers.map(l => layerFinding(l, 0)).filter(Boolean))) layers.push(f);
@@ -2529,7 +2530,23 @@ Object.assign(EncodedContentDetector.prototype, {
       if ((rank[sev] || 0) > (rank[severity] || 0)) severity = sev;
     }
     const technique = langName + ' deobfuscation';
-    return {
+    // What the finding would be without the second evaluation, where
+    // that gave it something (`_asFirst`: its rating and indicators;
+    // null: there would be none): what a finding is compared with when
+    // the text is read a second time (`scan`), so that reading keeps
+    // what it would keep without the second evaluation.
+    let asFirst;
+    if (more || said.length) {
+      asFirst = this._scriptEvalAway(() => {
+        const rev = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info');
+        const tab = !rev && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
+        if (cand.own || !(rev || tab)) return null;
+        const i1 = nov.iocs.slice();
+        const s1 = tab ? 'info' : this._scriptEvalSeverity(nov.text, i1, (first.layers || []).some(l => l && l.built));
+        return { encoding: technique, severity: EncodedContentDetector._propagateInnerFindings(s1, i1, layers.slice(0, layers1).concat(launched, nested)), iocs: i1 };
+      });
+    }
+    const out = {
       type: 'encoded-content',
       findingKind: 'technique',
       severity,
@@ -2557,6 +2574,8 @@ Object.assign(EncodedContentDetector.prototype, {
       _obfuscatedText: cand.raw,
       _scriptEval: cand.lang,
     };
+    if (asFirst !== undefined) out._asFirst = asFirst;
+    return out;
   },
 
   // A run's behaviour, kept on the file's budget for the root scan to
