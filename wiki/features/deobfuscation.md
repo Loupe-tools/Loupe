@@ -70,12 +70,16 @@ For JScript run by Windows Script Host, Loupe also follows what the script does 
 - A part of an argument Loupe cannot know is written `…`, or by what it stands for: `%TEMP%`, `[one of: …]` for an address picked from a list.
 - **Download and run** is said only where Loupe followed the answer from the request to what runs it. A script that fetches and only shows or compares the answer gets no such finding.
 - **It reports what the evaluation followed.** Checks on the way are not judged, and every call is taken to succeed; the finding says so once.
-- **What only depends on the answer is not the answer:** its length, a test on it, a number computed from it (written as text too, or kept in an array), or a choice among fixed commands. Text made from codes (`String.fromCharCode`) is the answer, decoded.
+- **What only depends on the answer is not the answer:** its length, a test on it, a number computed from it, or a choice among fixed commands.
+- **A number stays a number** written as text, kept in an array, or returned by the script's own callback. Text made from codes (`String.fromCharCode`) is the answer, decoded.
 - **What another program does is its own.** The finding shows the command line the script hands over, such as `cmd /c start …` or `mshta …`; it never reads cmd.exe's or a launcher's rules.
 - **A file is the path text the script wrote.** A save and a start are linked when they name the same text, compared without case and with `/` as `\`. Two different texts are two files.
 - **Files follow the script's own calls:** a file deleted, moved, renamed or written again through the file-system or stream objects is no longer the answer, and one written in a branch may be there.
 - **What other programs do to a file is not judged**, nor what a call Loupe does not follow does (WMI, an archive unpacked).
-- **What the model holds never steers the evaluation.** A request not seen sent, a stream not seen open, a value of `null` or `WScript.Quit` never stop it, and a flow behind such a point is still said.
+- **Two passes.** The decoded layers, the rewritten script and their findings come from a first pass that knows nothing of these objects. What the script does comes from a second pass, which can add a layer and never removes one.
+- **The rewritten script shows what the first pass knows.** A path built by `BuildPath`, or a line read back from a file, stays as written there; **Behaviour** and the findings have it.
+- **The second pass runs on the budget the first left.** If none is left, nothing is said of what the script does, and **Evaluation** says the pass did not run.
+- **Nothing the second pass holds ends it.** A request not seen sent, a stream not seen open, a value of `null` or `WScript.Quit` never stop it, and a flow behind such a point is still said.
 - **A function handed to a call Loupe does not follow is not run:** a flow it would undo is still said.
 - **Past the cap of files kept**, a saved file still keeps which answers it holds, and is said as "a file that is not listed".
 - A call in a function nothing calls is listed but never counted as run. Windows Script Host never calls `onload`, nor an asynchronous request's handler unless the script waits.

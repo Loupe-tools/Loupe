@@ -47,7 +47,7 @@ The five files are in `src/decoders/`.
 2. **Nothing reaches the host.** Host objects, files, the network, the registry and processes are unknown values. A standard variable comes from a table in the code (`DEFAULT_ENV` in `cmd-eval.js`, `ENV_DEFAULTS` and `AUTO_VARS` in `ps-obfuscation.js`), never from the computer Loupe runs on.
 3. **Unknown stays unknown.** A value the evaluator cannot know (a host object's answer, `Environ`, a file read) is an `unk` value, written back as the script's own text. Never a guess.
 4. **Control-flow throws are plain objects** (`FAIL`, `ParseError`, `Thrown`). An `Error` would capture a stack trace for every unknown value.
-5. **A host object answers as its documentation says, or not at all.** A member the model lacks is unknown: a host's, counted (`miss`), a built-in's (`unhad`). Only a name no engine has (`PROTO_NAMES`) is `undefined`.
+5. **The host model is a second evaluation** (`ModelVm`, `run`): `Vm`, the first, holds none of it and gives the text, layers and counts. A member it lacks is unknown (`miss`, `unhad`).
 
 ### Everything is charged to the budget
 
@@ -113,14 +113,14 @@ The evaluators follow code whose path depends on values they do not know. An arm
 
 ### Effects and needs
 
-A JScript run records them in a `World` (`makeWorld`).
+A JScript run's `World` (`makeWorld`) records them.
 
 1. **An unknown value carries its origins** (`o`) and how it holds each (`q`); a number made into text only depends on them (`tOf`).
-2. **A statement is content followed to what runs it, in one form** (`ScriptEval.statements`), rated by its form (`rating`).
+2. **A statement is content followed to what runs it, in one form** (`statements`), rated by its form (`rating`).
 3. **A command line's program is its first word** (`progWord`); the rest is that program's.
-4. **A file is its path text** (`World.key`), compared by case and `/` only; known text never reads as unknown (`keyText`).
-5. **Host state (files too) lives in properties** a script cannot write (`comKey`, `Vm.filesFs`), so arms put it back.
-6. **The model observes, never steers:** no certain throw; unseen state unknown; a handler is an arm thrown away, its files kept (`hostCalls`).
+4. **A file is its path text** (`key`), compared by case and `/` only; known text never reads as unknown (`keyText`).
+5. **Host state (files too) lives in properties** a script cannot write (`comKey`, `filesFs`), so arms put it back.
+6. **The model only adds.** It runs after the first's rewrite, on its own parse and the budget left (`model: false`: first alone). A handler or a probed callback is an arm thrown away (`hostCalls`, `probe`).
 
 ### The rewrite
 
