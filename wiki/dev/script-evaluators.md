@@ -47,7 +47,7 @@ The five files are in `src/decoders/`.
 2. **Nothing reaches the host.** Host objects, files, the network, the registry and processes are unknown values. A standard variable comes from a table in the code (`DEFAULT_ENV` in `cmd-eval.js`, `ENV_DEFAULTS` and `AUTO_VARS` in `ps-obfuscation.js`), never from the computer Loupe runs on.
 3. **Unknown stays unknown.** A value the evaluator cannot know (a host object's answer, `Environ`, a file read) is an `unk` value, written back as the script's own text. Never a guess.
 4. **Control-flow throws are plain objects** (`FAIL`, `ParseError`, `Thrown`). An `Error` would capture a stack trace for every unknown value.
-5. **The host model is a second evaluation** (`ModelVm`, `run`): `Vm`, the first, holds none of it and gives the text, layers and counts. A member it lacks is unknown (`miss`, `unhad`).
+5. **The host model is a second evaluation** (`ModelVm`): `Vm`, the first, holds none of it and gives text, layers and counts. What it lacks is unknown. A method it overrides changes in both (`script-model-overrides.test.js`).
 
 ### Everything is charged to the budget
 
@@ -120,7 +120,7 @@ A JScript run's `World` (`makeWorld`) records them.
 3. **A command line's program is its first word** (`progWord`); the rest is that program's.
 4. **A file is its path text** (`key`), compared by case and `/` only; known text never reads as unknown (`keyText`).
 5. **Host state (files too) lives in properties** a script cannot write (`comKey`, `filesFs`), so arms put it back.
-6. **The model only adds.** It runs after the first's rewrite, on its own parse and the budget left (`model: false`: first alone). A handler or a probed callback is an arm thrown away (`hostCalls`, `probe`).
+6. **The model only adds.** It runs after the first's rewrite, on its own parse and the budget left. A handler or probed callback is an arm thrown away (`hostCalls`).
 
 ### The rewrite
 
