@@ -91,7 +91,7 @@ A script looks like a dropper when it shows what libraries do not: Windows Scrip
 
 ## What a script reaches
 
-What the second evaluation of a JScript run records. In `script-eval.js` (`World`).
+What the second evaluation of a JScript run records. Most are in `script-eval.js` (`World`).
 
 | Constant | Value | What it bounds |
 |---|---|---|
