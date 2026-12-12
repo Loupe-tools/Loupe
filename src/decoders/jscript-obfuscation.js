@@ -70,6 +70,8 @@ const JsEval = (() => {
     if (v.num) u.num = true;
     if (v.arr) u.arr = true;
     if (v.nums) u.nums = true;
+    if (v.strs) u.strs = true;
+    if (v.nt) u.nt = true;
     // (A lost object written back is still that object: what is put in
     // it goes to it, `Vm.intoLost`.)
     if (v.was) u.of = v.of || v;
@@ -242,6 +244,9 @@ const JsEval = (() => {
   // Items of an array, arguments of a call, read for where they came
   // from (`Vm.oOf`), at most.
   const ORIGIN_ITEMS = 256;
+  // Steps a callback may take when it is run to see what it gives
+  // (`ModelVm.probe`).
+  const PROBE_STEPS = 20000;
   // A host object's own value (a folder object's path, read when it is
   // joined to text), and the state its model keeps, under names a
   // script's own cannot be (`comKey`).
@@ -5131,6 +5136,9 @@ const JsEval = (() => {
       this.selfBytes = null;      // the file's own bytes, for a read of itself (`WScript.ScriptFullName`)
       this.ids = new WeakMap();   // values not known, numbered (`idOf`)
       this.idn = 0;
+      this.probing = false;       // a callback runs to see what it gives (`probe`)
+      this.handling = false;      // a handler the host calls runs (`hostCalls`)
+      this.callLog = null;        // the functions an arm thrown away called, with their counts before (`unCall`)
     }
 
     // ── Where a value not known came from ──
@@ -5428,6 +5436,8 @@ const JsEval = (() => {
       // over from another statement.)
       this.failO = null;
       switch (st.k) {
+        // (A callback run to see what it gives, `probe`.)
+        case 'xprobe': st.out.v = this.call(st.f, undefined, st.args, st.node); return null;
         case 'expr': this.ev(st.x, scope); return null;
         case 'var':
           for (const d of st.decls) {
@@ -5780,6 +5790,7 @@ const JsEval = (() => {
       }
       if (!isT(fn, 'fn')) return unk(node);
       if (this.callDepth >= MAX_CALL_DEPTH) fail();
+      if (this.callLog) this.callLog.push(fn, fn.calls);
       fn.calls++;
       const scope = this.scope(fn.scope, true);
       const savedFrame = this.frame;
@@ -6253,6 +6264,7 @@ const JsEval = (() => {
 
     hostSet(o, key, v) {
       if (o.proto) this.loseBuiltins(key, o.proto);
+      if (o.com && this.probing) fail();
       // (A file's or a folder's Name set: it is renamed, in its folder.)
       if (o.com && key === 'name' && (o.name === 'fso-file' || o.name === 'fso-folder')) this.renameHost(o, v);
     }
@@ -6641,7 +6653,8 @@ const JsEval = (() => {
         this.unfollowedCall(args);
         // (A number's text, `toFixed` and the others: its digits only
         // depend on where the number came from, `failOp`.)
-        if (isUnk(o) && (o.num || o.iv) && !unkKey(k) && NUM_TEXT.has(toStr(k))) return this.depends(node, this.oOfAll(args, o));
+        // (`nt`: a number's text, which a callback may give, `probe`.)
+        if (isUnk(o) && (o.num || o.iv) && !unkKey(k) && NUM_TEXT.has(toStr(k))) { const u = this.depends(node, this.oOfAll(args, o)); if (!Object.isFrozen(u)) u.nt = true; return u; }
         // (Computed from what it was called on and with: `tag`. A string's
         // method on a value not known that is a string, the answer to a
         // request, is one the evaluator knows: `withOrigins`.)
@@ -6649,7 +6662,7 @@ const JsEval = (() => {
         // other, but it holds nothing of where the string came from,
         // `emptyCut`.)
         if (isUnk(o) && o.str && !lostObj(o) && !unkKey(k) && emptyCut(toStr(k), args)) return unk(node);
-        if (isUnk(o) && !lostObj(o) && !unkKey(k) && ((STRING_METHODS.has(toStr(k)) && (o.str || o.num)) || (ARRAY_METHODS.has(toStr(k)) && o.arr && !MUTATING.has(toStr(k))) || (o.arr && toStr(k) === 'reverse'))) return this.withOrigins(unk(node), o, args, toStr(k));
+        if (isUnk(o) && !lostObj(o) && !unkKey(k) && ((STRING_METHODS.has(toStr(k)) && (o.str || o.num)) || (ARRAY_METHODS.has(toStr(k)) && o.arr && !MUTATING.has(toStr(k))) || (o.arr && (toStr(k) === 'reverse' || toStr(k) === 'sort')))) return this.withOrigins(unk(node), o, args, toStr(k));
         return this.computed(node, this.tOfAll(args, o));
       }
       const key = this.keyOf(k);
@@ -6718,7 +6731,7 @@ const JsEval = (() => {
     // Code not known handed to what runs code (`eval`, `Function`, a
     // string timer): where it came from is run there.
     codeSink(node, code, api) {
-      if (!this.oOf(code)) return;
+      if (!this.oOf(code) || this.probing) return;
       this.world.run('eval', api, this.pieces(code), this.effOpt(node));
     }
 
@@ -6747,12 +6760,87 @@ const JsEval = (() => {
       const u = this.tag(r, os);
       const arrIn = isT(o, 'arr') || (isUnk(o) && o.arr);
       if (isUnk(u) && u !== r && (NUM_FNS.has(name) || SEARCH_FNS.has(name))) u.num = true;
-      else if (isUnk(u) && u !== r && (name === 'split' || name === 'match' || name === 'exec' || (arrIn && ARR_FNS.has(name)))) u.arr = true;
+      else if (isUnk(u) && u !== r && (name === 'split' || name === 'match' || name === 'exec' || (arrIn && (ARR_FNS.has(name) || name === 'sort')))) u.arr = true;
       else if (isUnk(u) && u !== r && STR_FNS.has(name)) u.str = true;
-      // (Numbers only: mapped by a built-in that gives a number, or cut
-      // from numbers only, `numsIn`.)
-      if (isUnk(u) && u !== r && u.arr && !Object.isFrozen(u) && ((name === 'map' && isT(args[0], 'native') && NUM_FNS.has(args[0].name)) || (numsIn(o) && (name === 'slice' || name === 'filter' || name === 'reverse')))) u.nums = true;
+      // (Strings, each: what a string cut in pieces gives, `probe`.)
+      if (isUnk(u) && u !== r && u.arr && !Object.isFrozen(u) && (name === 'split' || name === 'match')) u.strs = true;
+      // (Numbers only: mapped by a built-in that gives a number, or by a
+      // function of the script's own that does, `probe`; cut from numbers
+      // only, or those sorted, whatever the comparator, `numsIn`.)
+      if (isUnk(u) && u !== r && u.arr && !Object.isFrozen(u) && ((name === 'map' && isT(args[0], 'native') && NUM_FNS.has(args[0].name)) || (numsIn(o) && (name === 'slice' || name === 'filter' || name === 'reverse' || name === 'sort'))
+        || (name === 'map' && isT(args[0], 'fn') && isUnk(o) && this.givesNumbers(args[0], [this.itemOf(o)])))) u.nums = true;
+      // (Numbers folded by a function of the script's own that gives a
+      // number each time: a number, whose digits only depend on them.)
+      if (isUnk(u) && u !== r && !Object.isFrozen(u) && (name === 'reduce' || name === 'reduceRight') && isT(args[0], 'fn') && isUnk(o) && this.foldsNumbers(args[0], o, args)) u.num = true;
       return u;
+    }
+
+    // An item of an array not known, as a callback is handed it: a value
+    // not known computed from what the array holds; a number where it
+    // holds numbers only (`numsIn`), a string where it holds strings.
+    itemOf(o) {
+      const u = this.derived(LOST, this.oOf(o));
+      if (Object.isFrozen(u)) return u;
+      if (numsIn(o)) { u.num = true; u.nums = true; } else if (o.strs) u.str = true;
+      return u;
+    }
+
+    // Does a value hold none of what it was made from: a number, numbers
+    // only, or a number's text (`nt`)? Only text carries content (`tOf`).
+    numOnly(v) { return v !== NO_VAL && (numLike(v) || numsIn(v) || (isUnk(v) && v.nt === true)); }
+
+    // Does `f`, a function of the script's own handed to `map`, give a
+    // number, numbers only or a number's text for `args`? Asked by running
+    // it (`probe`), each time: what it gives may rest on what the script
+    // holds then.
+    givesNumbers(f, args) { return this.numOnly(this.probe(f, args)); }
+
+    // `reduce` with `f`: a number each time, from the first value (the one
+    // given, or an item) and from what it gave before.
+    foldsNumbers(f, o, args) {
+      const item = this.itemOf(o);
+      const first = args.length > 1 ? args[1] : item;
+      if (!this.numOnly(first)) return false;
+      if (!this.givesNumbers(f, [first, item])) return false;
+      const next = this.derived(LOST, this.oOf(o), true);
+      return this.givesNumbers(f, [next, item]);
+    }
+
+    // What a function of the script's own gives for `args`, asked without
+    // following it: run as an arm whose writes are thrown away (as a
+    // handler the host calls is, `hostCalls`), within PROBE_STEPS, not
+    // inside another, not past the arms' depth. Nothing it does is
+    // listed: a host object it reaches ends it. NO_VAL when it gave
+    // nothing that can be said.
+    probe(f, args) {
+      if (this.probing || this.specDepth >= SPEC_MAX - 2 || this.callDepth >= MAX_CALL_DEPTH - 2) return NO_VAL;
+      const fr = this.frame, mr = fr.maybeRet, ex = fr.exits, t0 = this.thrown, fo = this.failO, fn = this.failNum, d0 = this.depth;
+      const log = this.callLog;
+      const out = { v: NO_VAL };
+      this.probing = true;
+      this.callLog = [];
+      try {
+        this.b.capped(PROBE_STEPS, () => {
+          const v = this.runArm({ k: 'xprobe', f, args, node: f.node, out }, this.global, () => {});
+          this.b.release(v.n * SLOT_BYTES);
+          for (const x of v.objs.values()) this.b.release(x.held);
+        });
+      } finally {
+        this.unCall(log);
+        this.probing = false;
+        this.depth = d0;
+        fr.maybeRet = mr; fr.exits = ex; this.thrown = t0; this.failO = fo; this.failNum = fn;
+      }
+      return out.v;
+    }
+
+    // The functions an arm thrown away called are not called: their
+    // counts go back, so each is still visited at the end as a function
+    // nothing called (`run1`).
+    unCall(outer) {
+      const log = this.callLog;
+      for (let i = log.length - 2; i >= 0; i -= 2) log[i].calls = log[i + 1];
+      this.callLog = outer;
     }
 
     failOrigins(o, args, name) {
@@ -6802,7 +6890,8 @@ const JsEval = (() => {
         // item, or none: only maybe what it was given, `holes`.)
         // (One that holds numbers only: a number, `numsIn`.)
         const u = this.tag(lo ? (!lo.pure ? this.computed(node, lo.o) : lo.holes ? this.tag(unk(node), this.world.maybe(this.world.derive(lo.o))) : this.derived(node, lo.o)) : this.derived(node, o.o), ko);
-        if (numsIn(o) && isUnk(u) && u.o && !Object.isFrozen(u)) u.num = true;
+        // (And what is read from it in turn: an array of arrays of numbers.)
+        if (numsIn(o) && isUnk(u) && u.o && !Object.isFrozen(u)) { u.num = true; u.nums = true; }
         return u;
       }
       if (unkKey(k)) {
@@ -7289,6 +7378,8 @@ const JsEval = (() => {
     hostCall(o, key, args, node) {
       const n = o.name;
       this.modelled = false;
+      // (Not while a callback runs to see what it gives, `probe`.)
+      if (o.com && this.probing) fail();
       if (o.com) return this.comCall(o, String(key).toLowerCase(), args, node);
       if (n === 'window' && key === 'ActiveXObject') {
         if (typeof args[0] === 'string') return this.newHost('activexobject:' + args[0].toLowerCase());
@@ -7437,6 +7528,7 @@ const JsEval = (() => {
     }
 
     comGet(o, key, node) {
+      if (this.probing) fail();
       const W = this.world;
       switch (this.hostKind(o)) {
         case 'wscript':
@@ -7580,6 +7672,7 @@ const JsEval = (() => {
     // A COM object called as a function: its default member (an
     // environment's `Item`: `sh.Environment('SYSTEM')('ComSpec')`).
     comInvoke(o, args, node) {
+      if (this.probing) fail();
       this.modelled = true;
       const k = this.hostKind(o);
       if (k === 'wsh-env') return this.envValue(args[0]);
@@ -7591,6 +7684,7 @@ const JsEval = (() => {
     // `GetObject(name)`: a WMI or other moniker; `script:URL` fetches a
     // scriptlet and runs it.
     getObject(args, node) {
+      if (this.probing) fail();
       const s = args[0];
       if (typeof s === 'string' && /^script:/i.test(s)) {
         const W = this.world;
@@ -7630,17 +7724,22 @@ const JsEval = (() => {
     // the script's values (a start of one after the wait names it). It
     // is still visited as a function nothing called, on what the script
     // left at its end (`run0`), as it is without the model.
+    // (A handler that sends again would be called inside itself, at each
+    // send again: it is followed once, not inside another.)
     hostCalls(h, node, args) {
+      if (this.handling) return;
       const f = this.frame, mr = f.maybeRet, ex = f.exits, t0 = this.thrown;
       const fo = this.filesObj;
-      const c0 = isT(h, 'fn') ? h.calls : 0;
+      const log = this.callLog;
+      this.callLog = [];
+      this.handling = true;
       try {
         const v = this.runArm({ k: 'xcall', f: h, o: undefined, args, node }, this.global, () => {});
         const files = v.objs.get(fo);
         this.b.release(v.n * SLOT_BYTES);
         for (const x of v.objs.values()) this.b.release(x.held);
         if (files && files.p) for (const [k, x] of files.p) if (fo.p.get(k) !== x) this.hs(fo, k, x);
-      } finally { f.maybeRet = mr; f.exits = ex; this.thrown = t0; if (isT(h, 'fn')) h.calls = c0; }
+      } finally { this.handling = false; f.maybeRet = mr; f.exits = ex; this.thrown = t0; this.unCall(log); }
     }
 
     // An environment variable's value (`%NAME%`), not known: a need.
@@ -9194,7 +9293,10 @@ const JsEval = (() => {
   // memory is given back before it starts, and its own after it ends).
   // `model` says how it went: `ran`, `skipped` (the first met nothing the
   // model has, `watch`), `stopped` (why it did not run or where it
-  // ended), and its own `counts`.
+  // ended), its own `counts`, and the memory it held at its end (`mem`).
+  // `opts.model`: false, the first evaluation alone; true, the second
+  // whatever the first met; 'only', the second alone, with every layer
+  // it ran (what the model itself knows, for the tests that hold it).
   //
   // `opts.self`: the file's own bytes, what the script reads when it
   // reads itself (`WScript.ScriptFullName`), when it is the file.
@@ -9207,10 +9309,19 @@ const JsEval = (() => {
     RUN_BUDGET = budget;
     try {
       if (o.model === false) return run0(sources, budget, parsed, null);
+      if (o.model === 'only') {
+        MODEL = true;
+        try {
+          return run1(sources, budget, o, new Set(), sources.map(() => MAX_LAYER_RECORDS)).map((s, i) => ({
+            text: sources[i], layers: s.added, resolved: [], stopped: s.stopped, computedKeys: 0, counts: s.counts, effects: s.effects, needs: s.needs, worldMore: s.worldMore,
+            model: i === 0 ? { ran: true, skipped: false, stopped: s.stopped, counts: s.counts, mem: budget.mem } : null,
+          }));
+        } finally { MODEL = false; }
+      }
       const m0 = budget.mem;
       let met = null;
       const first = run0(sources, budget, parsed, (vm) => { met = watch(vm); });
-      const model = { ran: false, skipped: false, stopped: null, counts: null };
+      const model = { ran: false, skipped: false, stopped: null, counts: null, mem: 0 };
       const needed = o.model === true || (met && (met.host || (o.page && pageHandler(met.vm))));
       if (met) met.vm = null;
       if (parsed) parsed.length = 0;
@@ -9231,6 +9342,7 @@ const JsEval = (() => {
         try {
           second = run1(sources, budget, o, have, left);
           model.ran = true;
+          model.mem = budget.mem - m0;
         } catch (e) {
           if (e && e.name === 'AbortError') throw e;
           // (Out of budget while reading the programs again, or a fault
@@ -9764,7 +9876,7 @@ Object.assign(EncodedContentDetector.prototype, {
         raw, offset: reg.s, length: reg.e - reg.s,
         deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
         computedKeys: r.computedKeys, counts: r.counts, hides, sinks: ScriptEval.sinks(text, 'js'), pageSinks: ScriptEval.pageSinks(text),
-        effects: r.effects, needs: r.needs, worldMore: r.worldMore,
+        effects: r.effects, needs: r.needs, worldMore: r.worldMore, model: r.model,
       });
     });
     return out;

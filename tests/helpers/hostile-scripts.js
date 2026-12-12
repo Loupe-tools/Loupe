@@ -285,14 +285,25 @@ const JS = {
   'an array no longer known converted in a loop, sixteen toStrings that loop': { tag: 'js', src: () => Array.from({ length: 16 }, (_, i) => 'function T' + i + '() {} T' + i + '.prototype.toString = function () { var s = ""; for (var i = 0; i < 300; i++) s += "a"; return s; };').join('\n') + '\nvar j = []; eval("1"); if (Math.random()) j.push(1); var t; for (var i = 0; i < 100000; i++) t = j + "";' },
   'a reviver of sixteen in a loop': { tag: 'js', src: () => 'var k = 0, cb = []; for (var j = 0; j < 16; j++) cb.push(function (a, b) { var s = 0; for (var i = 0; i < 300; i++) s += i; k = s + j; return b; }); eval("1"); for (var i = 0; i < 100000; i++) JSON.parse("{}", cb[i % 16]);' },
   'arguments written in a loop in a function called often': { tag: 'js', src: () => 'function f(a, b, c) { for (var i = 0; i < 100; i++) { arguments[i % 3] = i; a = b; } return a; } eval("1"); for (var k = 0; k < 30000; k++) f(1, 2, 3);' },
-  // Functions handed to calls the evaluator does not follow run as arms
-  // (`Vm.handed`): nested, handing themselves on, in loops.
+  // Functions handed to calls the evaluator does not follow: nested,
+  // handing themselves on, in loops.
   'callbacks of calls not followed, sixteen deep, in a loop': { tag: 'js', src: () => 'var u = WScript.Arguments(0), x = 0; eval("1"); for (var k = 0; k < 2000; k++) ' + 'u(function () { x++; '.repeat(16) + '}); '.repeat(16) },
   'a callback that hands itself to a call not followed, in a loop': { tag: 'js', src: () => 'var u = WScript.Arguments(0), x = 0; function g() { u(g); u([g, g], { valueOf: g }); x++; } eval("1"); for (var k = 0; k < 100000; k++) u(g);' },
   'a sort of a lost array with a comparator, in a loop': { tag: 'js', src: () => 'var a = [], x = 0; a[WScript.Arguments(0)] = 1; eval("1"); for (var k = 0; k < 100000; k++) a.sort(function (p, q) { x++; return p < q ? 1 : -1; });' },
   // Files past the cap, each with the answers of many requests; paths of
   // the characters a path's key escapes (`keyText`).
   'files past the cap, each holding many answers': { tag: 'js', src: () => 'var s = new ActiveXObject("ADODB.Stream"); s.Open(); s.Type = 2; for (var r = 0; r < 64; r++) { var x = new ActiveXObject("MSXML2.XMLHTTP"); x.open("GET", "http://h" + r + ".example/", false); x.send(); s.WriteText(x.responseText); }\neval("1"); for (var k = 0; k < 6000; k++) s.SaveToFile("C:\\\\t\\\\f" + k + ".exe", 2); for (var k = 0; k < 6000; k++) new ActiveXObject("WScript.Shell").Run("C:\\\\t\\\\f" + k + ".exe a b c");' },
+  // Handlers the host model calls (`ModelVm.hostCalls`): one that sends
+  // again, one at each send of a loop, a retry in nested branches. And
+  // callbacks it runs to see what they give (`ModelVm.probe`): in a loop,
+  // one inside another, one that never ends.
+  'a handler that sends again, twice, on a request sent in a loop': { tag: 'js', src: () => 'var x = new ActiveXObject("MSXML2.XMLHTTP"); x.onreadystatechange = function () { x.open("GET", "http://h.example/a", false); x.send(); x.open("GET", "http://h.example/b", false); x.send(); };
+eval("1"); for (var k = 0; k < 100000; k++) { x.open("GET", "http://h.example/" + k, false); x.send(); }' },
+  'a handler with a loop, at each of many sends': { tag: 'js', src: () => 'eval("1"); for (var i = 0; i < 100000; i++) { var x = new ActiveXObject("MSXML2.XMLHTTP"); x.onreadystatechange = function () { for (var j = 0; j < 1000; j++); }; x.open("GET", "http://h.example/p", false); x.send(); }' },
+  'a retry handler, twelve branches deep, at each of many sends': { tag: 'js', src: () => 'var x = new ActiveXObject("MSXML2.XMLHTTP"); var n = 0; x.onreadystatechange = function () { ' + 'if (x.status != 200) { n++; '.repeat(12) + 'x.open("GET", "http://h.example/r", false); x.send(); ' + '} '.repeat(12) + '};
+eval("1"); for (var k = 0; k < 100000; k++) { x.open("GET", "http://h.example/" + k, false); x.send(); }' },
+  'callbacks on an answer, in a loop, one inside another, one that never ends': { tag: 'js', src: () => 'var x = new ActiveXObject("MSXML2.XMLHTTP"); x.open("GET", "http://h.example/", false); x.send(); var t = x.responseText; var n = 0;
+eval("1"); for (var k = 0; k < 100000; k++) { var a = t.split(",").map(function (s) { return t.split(";").map(function (r) { for (;;) n++; }); }); var b = t.split(",").map(Number).reduce(function (p, q) { while (p) q++; return p + q; }, 0); new ActiveXObject("WScript.Shell").Run("timeout " + a[0] + b); }' },
   'paths of the characters a key escapes': { tag: 'js', src: () => 'var x = new ActiveXObject("MSXML2.XMLHTTP"); x.open("GET", "http://h.example/", false); x.send(); var s = new ActiveXObject("ADODB.Stream"); s.Open(); s.Type = 1; s.Write(x.responseBody); var p = new Array(2000).join("\\u0000\\u0001\\u0002\\u0003");\neval("1"); for (var k = 0; k < 300; k++) { s.SaveToFile(p + k, 2); new ActiveXObject("WScript.Shell").Run("cmd /c " + p + k + " " + p); }' },
 };
 

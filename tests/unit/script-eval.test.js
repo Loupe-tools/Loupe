@@ -580,8 +580,10 @@ test('loops: a download-polling loop ends, and what follows its unknown branch i
   assert.equal(c[0].stopped, null);
   assert.ok(b.steps < 200000, 'steps ' + b.steps);
   assert.ok(resolvedHas(c, 'cmd.exe /c powershell -enc AAAA'), JSON.stringify(resolvedOf(c)));
-  // (Sleep is modelled: no time passes, nothing is counted.)
-  assert.ok(!c[0].counts.notModeled.some(([n]) => n === 'host:wscript.Sleep'));
+  assert.ok(c[0].counts.notModeled.some(([n]) => n === 'host:wscript.Sleep'));
+  // (In the host model's evaluation, the second, Sleep is modelled: no
+  // time passes, nothing is counted.)
+  assert.ok(!c[0].model.counts.notModeled.some(([n]) => n === 'host:wscript.Sleep'));
 });
 
 test('loops: a fixed loop whose only way out is a return on an unknown ends', () => {
@@ -678,13 +680,13 @@ test('notes: an error out of an evaluator is said, whatever the script looks lik
 });
 
 test('counts: dropped statements and calls not followed are on the candidate', () => {
-  const src = 'class A {}\nconst { x } = require("os");\nvar h = require("os").hostname();\nWScript.DisconnectObject(h); "abc".search(/b/);\nvar s = "a" + "b";';
+  const src = 'class A {}\nconst { x } = require("os");\nvar h = require("os").hostname();\nWScript.Sleep(1); "abc".search(/b/);\nvar s = "a" + "b";';
   const { c } = jsWith(src, 'js');
   const k = c[0].counts;
   assert.equal(k.dropped, 2);
   assert.ok(k.droppedTokens > 0 && k.tokens > k.droppedTokens);
   const names = new Map(k.notModeled);
-  for (const n of ['require', 'require().hostname', 'host:wscript.DisconnectObject', 'String#search']) assert.ok(names.has(n), n + ' in ' + JSON.stringify(k.notModeled));
+  for (const n of ['require', 'require().hostname', 'host:wscript.Sleep', 'String#search']) assert.ok(names.has(n), n + ' in ' + JSON.stringify(k.notModeled));
 });
 
 test('parser: a label at the end of the text (a URL\'s scheme on its own) is not an error', () => {

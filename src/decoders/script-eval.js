@@ -2438,7 +2438,10 @@ Object.assign(EncodedContentDetector.prototype, {
   _scriptEvalKeepBehaviour(cand, said) {
     const effects = cand.effects || [];
     const used = (cand.needs || []).some(n => (n.usedBy || []).some(u => !u.uncalled));
-    if (!said.length && !used && !effects.some(e => e.when !== 'uncalled')) return;
+    // (Or when the evaluation that would say it did not run or ended
+    // early: what the script does was not followed to its end, `model`.)
+    const short = !!(cand.model && cand.model.stopped);
+    if (!said.length && !used && !effects.some(e => e.when !== 'uncalled') && !short) return;
     // (Past a cap, the list is cut: said, as a part not read.)
     const cut = ScriptEval.worldCut(Object.assign({}, cand.worldMore, { statements: said.left || 0 }));
     if (cut) this._scriptEvalNote(cand.lang, 'listed only part of what the script does', cut);
@@ -2465,8 +2468,12 @@ Object.assign(EncodedContentDetector.prototype, {
   // what the script reached outside itself, what it would need, what it
   // was followed doing with it, and how far the evaluation went. Plain
   // data, capped (`World`); null when there is nothing to say.
+  // (JavaScript's are the second evaluation's, the host model's
+  // (jscript-obfuscation.js, `run`): `cand.model` has how it went, where
+  // it stopped or why it did not run, and its own counts.)
   _scriptEvalBehaviour(cand, said) {
-    const c = cand.counts || {};
+    const m = cand.model || null;
+    const c = (m && m.counts) || cand.counts || {};
     // (The calls a value from outside reached first, then the rest, each
     // in the script's order.)
     const all = cand.effects || [];
@@ -2476,7 +2483,7 @@ Object.assign(EncodedContentDetector.prototype, {
     const more = cand.worldMore || {};
     const sum = (m) => { let t = 0; for (const k in m || {}) t += m[k]; return t; };
     const evaluation = {
-      stopped: cand.stopped || null,
+      stopped: (m ? m.stopped : cand.stopped) || null,
       dropped: c.dropped || 0,
       droppedWhy: (c.droppedWhy || []).slice(0, 8),
       notModeled: (c.notModeled || []).slice(0, 12),

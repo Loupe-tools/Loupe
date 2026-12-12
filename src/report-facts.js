@@ -1116,7 +1116,9 @@ const ReportFacts = (() => {
     return u.uncalled ? t + ' (in a function nothing calls)' : t;
   }
   function scriptRun(out, f) {
-    const found = arr(f.scriptBehaviour).filter(b => b && typeof b === 'object' && (arr(b.effects).length || arr(b.needs).length)).slice(0, 4);
+    // (One with nothing listed still says an evaluation that did not
+    // run or ended early: what the script does was not followed.)
+    const found = arr(f.scriptBehaviour).filter(b => b && typeof b === 'object' && (arr(b.effects).length || arr(b.needs).length || (b.evaluation && b.evaluation.stopped))).slice(0, 4);
     found.forEach((b, i) => {
       const sfx = i ? '.' + (i + 1) : '';
       const ttl = i ? ' (' + (i + 1) + ')' : '';
