@@ -9402,9 +9402,12 @@ const JsEval = (() => {
   function watch(vm) {
     const met = { model: false, vm };
     const newHost = vm.newHost, hostGet = vm.hostGet, getVar = vm.getVar;
-    vm.newHost = function (name) { met.model = true; return newHost.call(this, name); };
-    vm.hostGet = function (o, key, node) { if (o.name === 'wscript' && WSH_OUTSIDE.has(String(key).toLowerCase())) met.model = true; return hostGet.call(this, o, key, node); };
-    vm.getVar = function (name, scope, node) { if (name === 'eval') met.model = true; return getVar.call(this, name, scope, node); };
+    // (Once one is met there is nothing more to watch for: the methods
+    // are the class's again.)
+    const seen = () => { met.model = true; delete vm.newHost; delete vm.hostGet; delete vm.getVar; };
+    vm.newHost = function (name) { seen(); return newHost.call(this, name); };
+    vm.hostGet = function (o, key, node) { if (o.name === 'wscript' && WSH_OUTSIDE.has(String(key).toLowerCase())) seen(); return hostGet.call(this, o, key, node); };
+    vm.getVar = function (name, scope, node) { if (name === 'eval') seen(); return getVar.call(this, name, scope, node); };
     return met;
   }
   // (A page's `onload` handler, which the model calls.)
