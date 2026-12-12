@@ -79,13 +79,15 @@ A decode added this way puts what the selection decodes to in its place and leav
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd>; <kbd>Ctrl</kbd>+<kbd>Y</kbd> or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Undo; redo |
 
 - **In a text field** <kbd>Backspace</kbd>, the arrows and <kbd>Ctrl</kbd>+<kbd>Z</kbd> are the field's own. Press <kbd>Esc</kbd> first.
+- **Anywhere else in the scratchpad**, a read-only output or a list too, <kbd>Ctrl</kbd>+<kbd>Z</kbd> is the scratchpad's. With nothing to undo, the status line says so.
 - **On a Mac** use <kbd>Option</kbd> for <kbd>Alt</kbd> and <kbd>Cmd</kbd> for <kbd>Ctrl</kbd>. In a text field the <kbd>Option</kbd> letters type characters, so they are not shortcuts there.
 - **Text typed into the input** is undone in the input itself. An input replaced whole (**Load a file**, a paste on the page) comes back with **Undo**.
 - **The history** keeps the last 100 changes within a memory budget ([limits](../security/scan-and-tool-limits.md#scratchpad)). A change too large for it says so: it cannot be undone.
 - **A change or a redo past the memory budget** makes the oldest changes go, and says how many can no longer be undone.
+- **A step brought back by Undo** keeps the height it was given.
 - **An undo never costs an older change.** When its redo does not fit beside them, the redo goes, and the undo says so and names any later changes that go with it. A redo too large to undo works the same way.
 - **A change that changes nothing** (a field's own undo putting back the value it has, the same file loaded again) adds no entry, and **Redo** keeps what it had.
-- **The browser's own undo** acts only in the text field that has focus. With focus on a button, or under a dialog or menu, it never reaches the scratchpad's fields.
+- **The browser's own undo** is left to a text field. From anywhere else, a dialog or menu too, it never reaches the scratchpad's fields.
 - **Settings → Help** lists the keys too.
 
 ## Auto

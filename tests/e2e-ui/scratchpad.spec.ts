@@ -1377,6 +1377,111 @@ test.describe('scratchpad: keys and undo', () => {
     expect(await stepText(page, 2)).toBe('Fed cba');
   });
 
+  test('Ctrl+Z in a field that cannot be typed in is the recipe\'s; with nothing to do, undo and redo say so', async ({ page }) => {
+    await openScratchpad(page);
+    const status = page.locator('#scratch-root .sp-status-line');
+    const hist = () => page.evaluate(() => { const h = (window as any).app._scratchCurrent.hist; return [h.past.length, h.future.length]; });
+    // Nothing done yet: the keys say so in the status line, and do nothing.
+    await page.locator('#scratch-root .sp-input-card').focus();
+    await page.keyboard.press('Control+z');
+    await expect(status).toContainText('Nothing to undo.');
+    await page.keyboard.press('Control+y');
+    await expect(status).toContainText('Nothing to redo.');
+    await expect(status).not.toContainText('Nothing to undo.');
+    expect(await hist()).toEqual([0, 0]);
+    await page.evaluate(() => {
+      const app = (window as any).app, s = app._scratchCurrent;
+      app._scratchSetInput(s, { text: 'abc def' });
+    });
+    await settle(page);
+    await addStep(page, 'reverse');
+    await addStep(page, 'change case');
+    // The next change takes the note away.
+    await expect(status).not.toContainText('Nothing to');
+    // Step 1 off: its output is read-only.
+    const toggle = steps(page).nth(0).locator('.sp-toggle input');
+    await toggle.uncheck();
+    await settle(page);
+    const out1 = steps(page).nth(0).locator('.sp-out textarea');
+    await expect(out1).toHaveJSProperty('readOnly', true);
+    const sel = steps(page).nth(1).locator('select');
+    await expect(sel).toHaveCount(1);
+    // In the read-only output, Ctrl+Z undoes the last change of the
+    // recipe; on a select, Ctrl+Y redoes it.
+    await out1.focus();
+    await page.keyboard.press('Control+z');
+    await settle(page);
+    expect(await toggle.isChecked()).toBe(true);
+    await expect(status).toContainText('Undone: ');
+    await sel.focus();
+    await page.keyboard.press('Control+y');
+    await settle(page);
+    expect(await toggle.isChecked()).toBe(false);
+    await expect(status).toContainText('Redone: ');
+    // The same with the Mac helper on: Cmd+Z, Cmd+Shift+Z.
+    await page.evaluate(() => { (window as any).app._scratchIsMac = () => true; });
+    await out1.focus();
+    await page.keyboard.press('Meta+z');
+    await settle(page);
+    expect(await toggle.isChecked()).toBe(true);
+    await sel.focus();
+    await page.keyboard.press('Meta+Shift+z');
+    await settle(page);
+    expect(await toggle.isChecked()).toBe(false);
+    // With nothing left to redo, on the select: said, nothing changed.
+    const before = await hist();
+    await sel.focus();
+    await page.keyboard.press('Meta+Shift+z');
+    await expect(status).toContainText('Nothing to redo.');
+    expect(await hist()).toEqual(before);
+    expect(await toggle.isChecked()).toBe(false);
+    await page.evaluate(() => { (window as any).app._scratchIsMac = () => false; });
+    // In an output that can be typed in, the key is still the field's.
+    const out2 = steps(page).nth(1).locator('.sp-out textarea');
+    await expect(out2).toHaveJSProperty('readOnly', false);
+    await out2.focus();
+    await page.keyboard.press('Control+z');
+    await settle(page);
+    await expect(out2).toBeFocused();
+    expect(await hist()).toEqual(before);
+    expect(await toggle.isChecked()).toBe(false);
+  });
+
+  test('a step brought back by undo has the height it was given: set by hand, or expanded', async ({ page }) => {
+    await recipeOf(page, 3);
+    const box = (n: number) => steps(page).nth(n).locator('.sp-out textarea');
+    // A height set by hand on step 2 (the grip writes it inline; its
+    // mouseup keeps it), step 3 expanded.
+    await box(1).evaluate((el: HTMLElement) => {
+      el.style.height = '277px';
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    await steps(page).nth(2).locator('.sp-expand').click();
+    await settle(page);
+    await expect(steps(page).nth(2).locator('.sp-expand')).toHaveAttribute('aria-pressed', 'true');
+    expect(await box(2).evaluate((el: HTMLElement) => el.style.maxHeight)).toBe('none');
+    // Both removed, then both brought back.
+    await steps(page).nth(2).locator('.sp-remove').click();
+    await settle(page);
+    await steps(page).nth(1).locator('.sp-remove').click();
+    await settle(page);
+    expect(await steps(page).count()).toBe(1);
+    const undo = page.locator('#scratch-root .sp-undo');
+    await undo.click();
+    await settle(page);
+    await undo.click();
+    await settle(page);
+    expect(await cardMarks(page)).toEqual([0, -1, -1]);
+    expect(await box(1).evaluate((el: HTMLElement) => el.style.height)).toBe('277px');
+    await expect(steps(page).nth(2).locator('.sp-expand')).toHaveAttribute('aria-pressed', 'true');
+    expect(await box(2).evaluate((el: HTMLElement) => el.style.maxHeight)).toBe('none');
+    // And the expand button takes it back to the height that fits it.
+    await steps(page).nth(2).locator('.sp-expand').click();
+    await settle(page);
+    await expect(steps(page).nth(2).locator('.sp-expand')).toHaveAttribute('aria-pressed', 'false');
+    expect(await box(2).evaluate((el: HTMLElement) => el.style.maxHeight)).toBe('');
+  });
+
   test('a change that changes nothing makes no entry: the field\'s own Ctrl+Z after an undo wrote it leaves redo', async ({ page }) => {
     await openScratchpad(page);
     await page.evaluate(() => { const app = (window as any).app; app._scratchSetInput(app._scratchCurrent, { text: 'hello world abcd' }); });
