@@ -36,6 +36,16 @@
 // storage. Static only: the operations transform text and bytes; nothing
 // here runs the script.
 //
+// Keys and undo
+// -------------
+// While a scratchpad is shown one listener on the document takes its keys
+// (_scratchKey), when focus is inside it or on the page's body and no
+// dialog or menu of the page is open. A key that edits or types text in
+// the field that has focus is never one of them. Every change to the
+// steps is recorded first in the session's history (`s.hist`,
+// ScratchRecipe's "History"): Undo and Redo put the steps back, and the
+// cards follow them like any other change.
+//
 // Work off the page's thread: Auto and "decode every span in place" run
 // the decoders in the encoded worker on the scratchpad's own channel
 // (`WorkerManager.runEncoded(…, 'scratch')`), with the detector in this
@@ -143,6 +153,10 @@ extendApp({
       // The step (id) whose hand edit that run carries: its box keeps
       // the analyst's text, editable, while it runs.
       held: null,
+      // Undo and redo of the steps (ScratchRecipe.history).
+      hist: ScratchRecipe.history(),
+      // The field Esc left for its card: Enter on that card goes back to it.
+      escFrom: null,
     };
   },
 
@@ -175,6 +189,12 @@ extendApp({
     // area, which `selectionchange` reports in every browser.
     if (!this._scratchOnSel) this._scratchOnSel = () => { if (this._scratchCurrent) this._scratchSelSync(this._scratchCurrent); };
     document.addEventListener('selectionchange', this._scratchOnSel, true);
+    // Its keys: on the document, so that they work with focus on the
+    // page's body too; in the capture phase, so that a menu or dialog of
+    // the page opened after it is seen open (_scratchKey) before its own
+    // listener closes it.
+    if (!this._scratchOnKey) this._scratchOnKey = (e) => { if (this._scratchCurrent) this._scratchKey(this._scratchCurrent, e); };
+    document.addEventListener('keydown', this._scratchOnKey, true);
     this._scratchFitPending(session);
     if (this.sidebarOpen) {
       try { this._toggleSidebar(); } catch (err) { this._reportNonFatal('scratchpad-sidebar', err); }
@@ -197,6 +217,7 @@ extendApp({
     this._scratchKeepView(s);
     this._scratchSelHide(s);
     if (this._scratchOnSel) document.removeEventListener('selectionchange', this._scratchOnSel, true);
+    if (this._scratchOnKey) document.removeEventListener('keydown', this._scratchOnKey, true);
     this._scratchCurrent = null;
     const host = document.getElementById('scratch-root');
     if (host) host.replaceChildren();
@@ -296,10 +317,25 @@ extendApp({
     this._scratchSetInput(s, ScratchOps.text(lfNormalize(text)));
   },
 
+  // The input replaced whole (a file loaded, a paste on the page): undo
+  // puts the one it replaced back.
   _scratchSetInput(s, value) {
+    // The same input again changes nothing: no entry, and redo stays.
+    if (!this._scratchSameValue(s.recipe.input, value)) this._scratchMark(s, 'replace the input', { input: true, about: null, at: -1 });
     s.recipe.input = value;
     this._scratchFillInput(s);
     this._scratchRun(s, 0);
+  },
+
+  // Two values of the recipe hold the same text, or the same bytes.
+  _scratchSameValue(a, b) {
+    if (a === b) return true;
+    if (!a || !b || ScratchOps.isBytes(a) !== ScratchOps.isBytes(b)) return false;
+    if (!ScratchOps.isBytes(a)) return a.text === b.text && !!a.latin1 === !!b.latin1;
+    const x = a.bytes, y = b.bytes;
+    if (x.length !== y.length) return false;
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    return true;
   },
 
   // ── Running ───────────────────────────────────────────────────────────
@@ -437,7 +473,10 @@ extendApp({
   // current and run from it.
   _scratchAddStep(s, op, params, opts) {
     const o = opts || {};
-    const at = o.index != null ? o.index : s.current + 1;
+    const at = Math.max(0, Math.min(s.recipe.steps.length, o.index != null ? o.index : s.current + 1));
+    const no = ScratchRecipe.addError(s.recipe, op);
+    if (no) { this._toast(no, 'error'); return null; }
+    const rec = this._scratchMark(s, 'add step ' + (at + 1) + ', ' + this._scratchOpLabel(op), { at: at - 1 });
     let st;
     try {
       st = ScratchRecipe.addStep(s.recipe, op, params || {}, at, { scope: o.scope || null });
@@ -445,6 +484,7 @@ extendApp({
       this._toast(err.message, 'error');
       return null;
     }
+    if (rec) rec.about = st.id;
     s.results.splice(at, 0, undefined);
     s.current = at;
     // Scrolled into view when its first result is painted, which gives
@@ -465,6 +505,9 @@ extendApp({
   // previous, else the input) becomes current and, if focus went with
   // the removed card, gets it; the column does not scroll.
   _scratchRemoveStep(s, id) {
+    const at = ScratchRecipe.indexOf(s.recipe, id);
+    if (at < 0) return;
+    this._scratchMark(s, 'remove step ' + (at + 1) + ', ' + this._scratchOpLabel(s.recipe.steps[at].op), { about: id, at });
     const i = ScratchRecipe.removeStep(s.recipe, id);
     if (i < 0) return;
     s.results.splice(i, 1);
@@ -481,6 +524,10 @@ extendApp({
 
   _scratchMoveStep(s, id, delta) {
     const i = ScratchRecipe.indexOf(s.recipe, id);
+    if (i < 0) return;
+    const to = Math.max(0, Math.min(s.recipe.steps.length - 1, i + delta));
+    if (to === i) return;
+    this._scratchMark(s, 'move step ' + (i + 1) + ' ' + (to < i ? 'up' : 'down') + ', ' + this._scratchOpLabel(s.recipe.steps[i].op), { about: id, at: i });
     const j = ScratchRecipe.moveStep(s.recipe, id, delta);
     if (j < 0 || j === i) return;
     const [r] = s.results.splice(i, 1);
@@ -568,6 +615,9 @@ extendApp({
         return;
       }
       let at = now + 1;
+      const no = ScratchRecipe.addError(s.recipe, res.steps[0].op);
+      if (no) { this._scratchStatus(s, 'Auto: ' + no); this._toast(no, 'error'); return; }
+      const rec = this._scratchMark(s, 'Auto: ' + res.steps.length + ' step' + (res.steps.length === 1 ? '' : 's') + ' after ' + (now < 0 ? 'the input' : 'step ' + (now + 1)), { at: now });
       for (const st of res.steps) {
         try { ScratchRecipe.addStep(s.recipe, st.op, st.params, at, { scope: st.scope || null }); }
         catch (err) { this._toast(err.message, 'error'); break; }
@@ -577,6 +627,7 @@ extendApp({
       s.current = at - 1;
       const last = s.recipe.steps[s.current];
       if (last) s.reveal = last.id;
+      if (rec && last) rec.about = last.id;
       this._scratchRenderSteps(s);
       this._scratchRun(s, 0);
       this._scratchStatus(s, 'Auto: ' + res.message);
@@ -722,13 +773,17 @@ extendApp({
       bar.appendChild(from);
     }
     bar.appendChild(E('div', 'sp-spacer'));
-    const addBtn = this._scratchBtn('Add step', 'Add a step after the current one (Alt+N)', (e) => this._scratchPicker(s, e.currentTarget, {}), { icon: 'plus' });
+    const alt = this._scratchAlt();
+    const addBtn = this._scratchBtn('Add step', 'Add a step after the current one (' + alt + '+N)', (e) => this._scratchPicker(s, e.currentTarget, {}), { icon: 'plus' });
     addBtn.classList.add('sp-add');
     bar.appendChild(addBtn);
-    const autoBtn = this._scratchBtn('Auto', 'Run Loupe\'s decoders on the current output and lay what they find down as steps (Alt+A)', () => this._scratchAuto(s), { icon: 'sparkles', cls: 'tb-accent-btn sp-auto' });
+    const autoBtn = this._scratchBtn('Auto', 'Run Loupe\'s decoders on the current output and lay what they find down as steps (' + alt + '+A)', () => this._scratchAuto(s), { icon: 'sparkles', cls: 'tb-accent-btn sp-auto' });
     bar.appendChild(autoBtn);
-    bar.appendChild(this._scratchBtn(null, 'Keyboard: Alt+N add a step · Alt+A Auto · Alt+D decode the selection · Alt+↑/↓ previous / next step · Alt+Shift+↑/↓ move the step · Alt+O open the output in the analyser · Alt+Backspace remove the step',
-      () => this._toast('Alt+N add · Alt+A Auto · Alt+D decode selection · Alt+↑/↓ step · Alt+Shift+↑/↓ move · Alt+O open · Alt+Backspace remove', 'info'),
+    const undoBtn = this._scratchBtn(null, '', () => this._scratchUndo(s, false), { icon: 'undo', cls: 'tb-icon-btn sp-undo', aria: 'Undo' });
+    const redoBtn = this._scratchBtn(null, '', () => this._scratchUndo(s, true), { icon: 'redo', cls: 'tb-icon-btn sp-redo', aria: 'Redo' });
+    bar.appendChild(undoBtn);
+    bar.appendChild(redoBtn);
+    bar.appendChild(this._scratchBtn(null, 'Keyboard shortcuts', () => this._scratchKeysHelp(),
       { icon: 'keyboard', cls: 'tb-icon-btn', aria: 'Keyboard shortcuts' }));
     root.appendChild(bar);
 
@@ -782,10 +837,10 @@ extendApp({
     main.appendChild(empty);
 
     s.root = root;
-    s.els = { main, side, steps, empty, status, inputCard, inputOut, inputBar: foot.el, inputText: null, selBar: this._scratchSelBarBuild(s) };
+    s.els = { main, side, steps, empty, status, inputCard, inputOut, inputBar: foot.el, inputText: null, selBar: this._scratchSelBarBuild(s), undoBtn, redoBtn };
     this._scratchFillInput(s);
     this._scratchRenderSteps(s);
-    root.addEventListener('keydown', (e) => this._scratchKey(s, e));
+    this._scratchHistButtons(s);
     root.addEventListener('focusin', (e) => { s.lastFocus = e.target; this._scratchSelSync(s); });
     // Focus gone from the scratchpad (or from the window): look again
     // once it has landed.
@@ -853,7 +908,7 @@ extendApp({
     const btns = [
       this._scratchBtn('Copy', 'Copy this output (bytes as hex)', () => this._scratchCopy(s, at()), { icon: 'clipboard', cls: 'sp-mini', aria: 'Copy' }),
       this._scratchBtn('Download', 'Save this output as a file', () => this._scratchDownload(s, at()), { icon: 'download', cls: 'sp-mini', aria: 'Download' }),
-      this._scratchBtn('Open in analyser', 'Analyse this output as a file: format by its bytes, indicators, YARA, report (Alt+O). The breadcrumb leads back here.', () => this._scratchOpenOutput(s, at()), { icon: 'scan', cls: 'sp-mini sp-open', aria: 'Open in analyser' }),
+      this._scratchBtn('Open in analyser', 'Analyse this output as a file: format by its bytes, indicators, YARA, report (' + this._scratchAlt() + '+O). The breadcrumb leads back here.', () => this._scratchOpenOutput(s, at()), { icon: 'scan', cls: 'sp-mini sp-open', aria: 'Open in analyser' }),
     ];
     for (const b of btns) el.appendChild(b);
     return { el, left, status, btns };
@@ -956,7 +1011,10 @@ extendApp({
         this._scratchPending(s, Math.min(s.staleFrom, this._scratchIndex(s, st) + 1));
         t = this._scratchLater(() => { t = 0; onEdit(ta.value); }, st ? ScratchUI.EDIT_DEBOUNCE_MS : ScratchUI.INPUT_DEBOUNCE_MS);
       });
-      ta.addEventListener('blur', () => { if (t) { this._scratchCancelLater(t); t = 0; onEdit(ta.value); } });
+      // Typing still waiting for its pause goes in now (focus left, or an
+      // undo is about to change the steps).
+      ta._scratchFlush = () => { if (t) { this._scratchCancelLater(t); t = 0; onEdit(ta.value); } };
+      ta.addEventListener('blur', ta._scratchFlush);
       ta.addEventListener('select', () => this._scratchSelSync(s));
       ta.addEventListener('keyup', () => this._scratchSelSync(s));
       ta.addEventListener('mouseup', () => { this._scratchHandHeight(s, this._scratchCardOf(s, st)); this._scratchSelSync(s); });
@@ -1189,8 +1247,14 @@ extendApp({
   // Build step `st`'s card again, in its place (its operation changed).
   // The output box goes over to the new card, with its height.
   _scratchRebuildCard(s, st) {
+    if (this._scratchSwapCard(s, st)) this._scratchRenderSteps(s);
+  },
+
+  // The new card for `st` in its old one's place, without the rest of
+  // the cards being made to match. False when it had none.
+  _scratchSwapCard(s, st) {
     const old = s.cards.get(st.id);
-    if (!old) return;
+    if (!old) return false;
     if (s.els.selBar && s.els.selBar._card === old) this._scratchSelHide(s);
     const card = this._scratchCard(s, st);
     card.out.replaceChildren(...old.out.childNodes);
@@ -1198,7 +1262,7 @@ extendApp({
     card.shown = old.shown;
     old.el.replaceWith(card.el);
     s.cards.set(st.id, card);
-    this._scratchRenderSteps(s);
+    return true;
   },
 
   // Put the elements of `want` (some of them new) into `parent` in that
@@ -1269,8 +1333,9 @@ extendApp({
     const num = E('span', 'sp-num');
     head.appendChild(num);
     head.appendChild(E('span', 'sp-card-title', def ? def.label : st.op));
-    const sum = def && def.summary ? def.summary(st.params) : '';
-    if (sum) head.appendChild(E('span', 'sp-card-sub', sum));
+    // The summary of its parameters (written again as they change).
+    const sub = E('span', 'sp-card-sub');
+    head.appendChild(sub);
     if (st.scope) {
       const badge = E('span', 'sp-badge sp-badge-scope', st.scope.mode === 'extract' ? 'on a selection · kept alone' : 'on a selection · in place');
       badge.title = 'Works on "' + (st.scope.text.length > 80 ? st.scope.text.slice(0, 79) + '…' : st.scope.text) + '"';
@@ -1283,25 +1348,37 @@ extendApp({
     on.type = 'checkbox';
     on.checked = st.enabled;
     on.title = 'Turn this step off (it passes its input on)';
-    on.addEventListener('change', () => { st.enabled = on.checked; el.classList.toggle('is-off', !st.enabled); this._scratchRun(s, 0); });
+    on.addEventListener('change', () => {
+      if (on.checked === (st.enabled !== false)) return;
+      const i = this._scratchIndex(s, st);
+      this._scratchMark(s, 'turn ' + (on.checked ? 'on' : 'off') + ' step ' + (i + 1) + ', ' + this._scratchOpLabel(st.op), { about: st.id, at: i });
+      st.enabled = on.checked;
+      el.classList.toggle('is-off', !st.enabled);
+      this._scratchRun(s, 0);
+    });
     const onWrap = E('label', 'sp-toggle');
     onWrap.appendChild(on);
     onWrap.appendChild(E('span', null, 'on'));
     head.appendChild(onWrap);
-    head.appendChild(this._scratchBtn(null, 'Move up (Alt+Shift+↑)', () => this._scratchMoveStep(s, st.id, -1), { icon: 'chevron-up', cls: 'tb-icon-btn sp-icon', aria: 'Move step up' }));
-    head.appendChild(this._scratchBtn(null, 'Move down (Alt+Shift+↓)', () => this._scratchMoveStep(s, st.id, 1), { icon: 'chevron-down', cls: 'tb-icon-btn sp-icon', aria: 'Move step down' }));
-    head.appendChild(this._scratchBtn(null, 'Remove this step (Alt+Backspace)', () => this._scratchRemoveStep(s, st.id), { icon: 'x', cls: 'tb-icon-btn sp-icon sp-remove', aria: 'Remove step' }));
+    head.appendChild(this._scratchBtn(null, 'Move up (' + this._scratchAlt() + '+Shift+↑)', () => this._scratchMoveStep(s, st.id, -1), { icon: 'chevron-up', cls: 'tb-icon-btn sp-icon', aria: 'Move step up' }));
+    head.appendChild(this._scratchBtn(null, 'Move down (' + this._scratchAlt() + '+Shift+↓)', () => this._scratchMoveStep(s, st.id, 1), { icon: 'chevron-down', cls: 'tb-icon-btn sp-icon', aria: 'Move step down' }));
+    head.appendChild(this._scratchBtn(null, 'Remove this step (Delete on the card, ' + this._scratchAlt() + '+Backspace)', () => this._scratchRemoveStep(s, st.id), { icon: 'x', cls: 'tb-icon-btn sp-icon sp-remove', aria: 'Remove step' }));
     el.appendChild(head);
     el.classList.toggle('is-off', !st.enabled);
 
-    // The fields by parameter key, for the one a step needs.
+    // The fields by parameter key: the text ones and selects (`inputs`,
+    // for the one a step needs), and all of them (`fields`, written
+    // again when undo or redo changes the parameters).
     const params = E('div', 'sp-params');
     const inputs = new Map();
+    const fields = new Map();
     for (const p of (def && def.params) || []) {
       if (p.hidden) continue;
       const w = this._scratchParam(s, st, p, def);
       const field = w.querySelector('input:not([type=checkbox]), select');
       if (field) inputs.set(p.key, field);
+      const any = w.querySelector('input, select');
+      if (any) fields.set(p.key, any);
       params.appendChild(w);
     }
     if (def && def.help) params.appendChild(E('span', 'sp-help', def.help));
@@ -1315,22 +1392,60 @@ extendApp({
     el.appendChild(foot.el);
     const extra = E('div', 'sp-extra');
     el.appendChild(extra);
-    return {
+    const card = {
       key: st.id, el, num, on, out, bar: foot.el, left: foot.left, status: foot.status, btns: foot.btns,
-      extra, extraFor: null, sizeFor: null, sizeText: '', editBadge, params, inputs, box: null, shown: null,
+      extra, extraFor: null, sizeFor: null, sizeText: '', editBadge, params, inputs, fields, box: null, shown: null,
+      sub, op: st.op, scopeKey: JSON.stringify(st.scope || null), editSeq: 0,
     };
+    this._scratchSummary(st, card);
+    return card;
+  },
+
+  // A card's summary of its step's parameters.
+  _scratchSummary(st, card) {
+    const def = ScratchOps.BY_ID.get(st.op);
+    let sum = '';
+    if (def && def.summary) {
+      try { sum = def.summary(st.params) || ''; } catch (err) { this._reportNonFatal('scratchpad-summary', err, { silent: true }); }
+    }
+    if (card.sub.textContent !== sum) card.sub.textContent = sum;
+    card.sub.classList.toggle('hidden', !sum);
+  },
+
+  // Write a step's parameters and on/off state into its card again (an
+  // undo or redo changed them; the card is kept).
+  _scratchSyncCard(s, st, card) {
+    card.on.checked = st.enabled;
+    card.el.classList.toggle('is-off', !st.enabled);
+    for (const [key, field] of card.fields) {
+      const v = st.params[key];
+      if (field.type === 'checkbox') field.checked = !!v;
+      else {
+        const t = v == null ? '' : String(v);
+        if (field.value !== t) field.value = t;
+      }
+    }
+    this._scratchSummary(st, card);
   },
 
   _scratchParam(s, st, p, def) {
     const E = (t, c, x) => this._scratchEl(t, c, x);
     const wrap = E('label', 'sp-param sp-param-' + p.type);
+    // Typing into one field is one entry of the history, until it loses
+    // focus or another change is recorded.
+    const burst = 'p:' + st.id + ':' + p.key;
     const changed = (value, delay) => {
+      // A value it already has (the field's own undo after the recipe's
+      // wrote it fires `input` with it) changes nothing: no entry, and
+      // redo stays.
+      const was = st.params[p.key];
+      if (p.type === 'check' ? !!was === !!value : p.type === 'select' ? String(was) === String(value) : was === value) return;
+      const i = this._scratchIndex(s, st);
+      this._scratchMark(s, 'change ' + (p.label || p.key).toLowerCase() + ' of step ' + (i + 1) + ', ' + this._scratchOpLabel(st.op),
+        { about: st.id, at: i, burst: p.type === 'text' || p.type === 'number' ? burst : null });
       st.params[p.key] = value;
-      if (def.summary) {
-        const card = s.cards.get(st.id);
-        const sub = card && card.el.querySelector('.sp-card-head .sp-card-sub');
-        if (sub) sub.textContent = def.summary(st.params);
-      }
+      const card = s.cards.get(st.id);
+      if (card) this._scratchSummary(st, card);
       this._scratchRun(s, delay);
     };
     if (p.type === 'check') {
@@ -1365,6 +1480,7 @@ extendApp({
     if (p.readonly) inp.readOnly = true;
     if (p.type === 'number') inp.inputMode = 'numeric';
     inp.addEventListener('input', () => changed(p.type === 'number' ? (parseInt(inp.value, 10) || 0) : inp.value, ScratchUI.PARAM_DEBOUNCE_MS));
+    inp.addEventListener('blur', () => ScratchRecipe.endBurst(s.hist, burst));
     wrap.appendChild(inp);
     return wrap;
   },
@@ -1415,11 +1531,25 @@ extendApp({
       const undo = E('button', 'sp-badge-act', 'Undo');
       undo.type = 'button';
       undo.title = 'Undo the last hand edit of this output';
-      undo.addEventListener('click', (e) => { e.stopPropagation(); ScratchRecipe.undoEdit(st); this._scratchRun(s, 0); this._scratchPaintResult(s, this._scratchIndex(s, st)); });
+      undo.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const k = this._scratchIndex(s, st);
+        this._scratchMark(s, 'undo the last hand edit of step ' + (k + 1), { about: st.id, at: k });
+        ScratchRecipe.undoEdit(st);
+        this._scratchRun(s, 0);
+        this._scratchPaintResult(s, this._scratchIndex(s, st));
+      });
       const all = E('button', 'sp-badge-act', 'Revert');
       all.type = 'button';
       all.title = 'Drop every hand edit of this output';
-      all.addEventListener('click', (e) => { e.stopPropagation(); st.edit = null; this._scratchRun(s, 0); this._scratchPaintResult(s, this._scratchIndex(s, st)); });
+      all.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const k = this._scratchIndex(s, st);
+        this._scratchMark(s, 'revert the hand edits of step ' + (k + 1), { about: st.id, at: k });
+        st.edit = null;
+        this._scratchRun(s, 0);
+        this._scratchPaintResult(s, this._scratchIndex(s, st));
+      });
       card.editBadge.appendChild(undo);
       card.editBadge.appendChild(all);
     }
@@ -1495,6 +1625,8 @@ extendApp({
       row.appendChild(E('code', 'sp-cand-prev', c.preview));
       row.addEventListener('click', (e) => {
         e.stopPropagation();
+        const k = this._scratchIndex(s, st);
+        this._scratchMark(s, 'XOR with key 0x' + c.keyHex + ' at step ' + (k + 1), { about: st.id, at: k });
         st.op = 'xor';
         st.params = ScratchOps.defaults(ScratchOps.BY_ID.get('xor'), { key: c.keyHex, keyFormat: 'hex' });
         this._scratchRebuildCard(s, st);
@@ -1519,6 +1651,7 @@ extendApp({
     const card = s.cards.get(st.id);
     const ta = card && card.box && card.box.ta;
     const was = ta && typeof ta._shown === 'string' ? ta._shown : before.text;
+    this._scratchMarkEdit(s, st, card, was, text);
     ScratchRecipe.recordEdit(st, was, text);
     if (ta) ta._shown = text;
     this._scratchRun(s, 0, st.id);
@@ -1549,7 +1682,7 @@ extendApp({
     for (const [op, label] of quick) {
       add(this._scratchBtn(label, ScratchOps.BY_ID.get(op).label + ' — replace the selection with the result, in place', () => apply(op, {}, 'replace'), { cls: 'sp-mini' }));
     }
-    add(this._scratchBtn('Decode with…', 'Pick any operation for the selection (Alt+D)', (e) => this._scratchPicker(s, e.currentTarget, { selection: true }), { cls: 'sp-mini', icon: 'chevron-down' }));
+    add(this._scratchBtn('Decode with…', 'Pick any operation for the selection (' + this._scratchAlt() + '+D)', (e) => this._scratchPicker(s, e.currentTarget, { selection: true }), { cls: 'sp-mini', icon: 'chevron-down' }));
     add(this._scratchBtn('Keep only this', 'A step that keeps only the selection', () => apply('keep', {}, 'extract'), { cls: 'sp-mini' }));
     bar._ta = null;
     bar._step = null;
@@ -1626,7 +1759,11 @@ extendApp({
       } else {
         const st = s.recipe.steps[index];
         const r = s.results[index];
-        if (st && r && r.status === 'ok') ScratchRecipe.recordEdit(st, typeof ta._shown === 'string' ? ta._shown : ScratchOps.view(r.value).text || '', ta.value);
+        if (st && r && r.status === 'ok') {
+          const was = typeof ta._shown === 'string' ? ta._shown : ScratchOps.view(r.value).text || '';
+          this._scratchMarkEdit(s, st, s.cards.get(st.id), was, ta.value);
+          ScratchRecipe.recordEdit(st, was, ta.value);
+        }
       }
       ta._shown = ta.value;
     }
@@ -1825,39 +1962,319 @@ extendApp({
     this._scratchStatus(s);
   },
 
+  // ── History: undo and redo ─────────────────────────────────────────────
+
+  // The label of an operation, for the history.
+  _scratchOpLabel(op) {
+    const def = ScratchOps.BY_ID.get(op);
+    return def ? def.label : String(op);
+  },
+
+  // Record the steps as they are, before a change (`label` names it; see
+  // ScratchRecipe.record for `opts`). Returns the new entry, or null when
+  // the change joined the one before it (a burst) or was not kept. One
+  // the history cannot hold is still made, and the analyst is told that
+  // it cannot be undone; so are the oldest changes the byte budget made
+  // go to keep it (the bound of entries drops one for one, unsaid).
+  _scratchMark(s, label, opts) {
+    if (!s.hist) return null;
+    if (s.histMsg) {
+      if (s.lastMsg === s.histMsg) s.lastMsg = null;
+      s.histMsg = null;
+    }
+    const res = ScratchRecipe.record(s.hist, s.recipe, label, opts);
+    if (!res.kept) {
+      const msg = 'This change is too large for the undo history (' + label + '): it cannot be undone, nor can the changes before it.';
+      this._scratchStatus(s, msg);
+      this._toast(msg, 'info');
+    } else if (res.dropped) {
+      const msg = 'To keep this change (' + label + ') in the undo history, ' + this._scratchDroppedText(res.dropped);
+      this._scratchStatus(s, msg);
+      this._toast(msg, 'info');
+    }
+    this._scratchHistButtons(s);
+    return res.kept && !res.joined ? res.entry : null;
+  },
+
+  // What the byte budget of the history made go to keep a change.
+  _scratchDroppedText(n) {
+    return (n === 1 ? 'the oldest change went: it' : 'the ' + n + ' oldest changes went: they') + ' can no longer be undone.';
+  },
+
+  // A hand edit of step `st` from `was` to `text`: an entry for each new
+  // splice, none for typing on (the splice it joins has its entry).
+  _scratchMarkEdit(s, st, card, was, text) {
+    if (was === text) return;
+    if (card && !ScratchRecipe.editJoins(st, was, text)) card.editSeq++;
+    const k = this._scratchIndex(s, st);
+    this._scratchMark(s, 'hand edit of step ' + (k + 1) + ', ' + this._scratchOpLabel(st.op),
+      { about: st.id, at: k, burst: 'e:' + st.id + ':' + (card ? card.editSeq : 0) });
+  },
+
+  _scratchHistButtons(s) {
+    const els = s.els;
+    if (!els || !els.undoBtn) return;
+    const h = s.hist;
+    const mac = this._scratchIsMac();
+    const u = h.past[h.past.length - 1];
+    const r = h.future[h.future.length - 1];
+    els.undoBtn.disabled = !u;
+    els.redoBtn.disabled = !r;
+    els.undoBtn.title = u ? 'Undo: ' + u.label + ' (' + (mac ? 'Cmd+Z' : 'Ctrl+Z') + ')' : 'Nothing to undo';
+    els.redoBtn.title = r ? 'Redo: ' + r.label + ' (' + (mac ? 'Cmd+Shift+Z' : 'Ctrl+Y') + ')' : 'Nothing to redo';
+  },
+
+  // Undo (or redo) the last change to the steps. The cards follow the
+  // steps as after any change: a card is kept while its step is there
+  // (its fields written again), built again when its operation changed,
+  // built for a step that comes back; the chain re-runs from the first
+  // step that changed, and the card the change was about gets focus.
+  _scratchUndo(s, redo) {
+    if (!s.root || !s.hist) return;
+    // Typing still waiting for its pause is a change of its own, first.
+    const a = document.activeElement;
+    if (a && typeof a._scratchFlush === 'function' && s.root.contains(a)) a._scratchFlush();
+    const h = s.hist;
+    if (!(redo ? h.future.length : h.past.length)) return;
+    this._scratchClosePicker(false);
+    this._scratchSelHide(s);
+    const prev = new Map(s.recipe.steps.map((st, i) => [st.id, s.results[i]]));
+    const done = redo ? ScratchRecipe.redo(h, s.recipe) : ScratchRecipe.undo(h, s.recipe);
+    if (!done) return;
+    // Each result goes with its step; the run keeps those still good.
+    s.results = s.recipe.steps.map(st => prev.get(st.id));
+    s.held = null;
+    s.escFrom = null;
+    if (done.input) this._scratchFillInput(s);
+    for (const st of s.recipe.steps) {
+      const card = s.cards.get(st.id);
+      if (!card) continue;
+      if (card.op !== st.op || card.scopeKey !== JSON.stringify(st.scope || null)) this._scratchSwapCard(s, st);
+      else this._scratchSyncCard(s, st, card);
+    }
+    let at = done.about == null ? -1 : ScratchRecipe.indexOf(s.recipe, done.about);
+    if (done.about != null && at < 0) at = Math.max(-1, Math.min(done.at, s.recipe.steps.length - 1));
+    s.current = at;
+    // A step that comes back: on screen once it has its result.
+    s.reveal = at >= 0 && !s.cards.has(s.recipe.steps[at].id) ? s.recipe.steps[at].id : 0;
+    this._scratchRenderSteps(s);
+    this._scratchRun(s, 0);
+    const el = this._scratchCardEl(s, s.current);
+    if (el && s.root.isConnected) {
+      el.focus({ preventScroll: true });
+      this._scratchInView(s, el);
+    }
+    let msg = (redo ? 'Redone: ' : 'Undone: ') + done.label + '.';
+    if (!done.kept) {
+      // What went with it: the entries behind it, on its own side.
+      const n = done.lost || 0;
+      msg += ' It is too large to keep for ' + (redo ? 'undo' : 'redo') + ': it cannot be ' + (redo ? 'undone' : 'redone') +
+        (n ? ', nor can the ' + (n === 1 ? 'change ' : n + ' changes ') + (redo ? 'before' : 'after') + ' it' : '') + '.';
+      this._toast(msg, 'info');
+    } else if (done.dropped) {
+      // A redo kept its undo entry by dropping the oldest (an undo never does).
+      msg += ' To keep it for undo, ' + this._scratchDroppedText(done.dropped);
+      this._toast(msg, 'info');
+    }
+    this._scratchStatus(s, msg);
+    s.histMsg = msg;
+    this._scratchHistButtons(s);
+  },
+
   // ── Keyboard ──────────────────────────────────────────────────────────
+  //
+  // One listener on the document while a scratchpad is shown. It acts
+  // when focus is inside the scratchpad or on the page's body, and no
+  // dialog or menu of the page is open. A key that edits or types text
+  // in the field that has focus (a text area, a text input, a select) is
+  // never a shortcut: Backspace, the arrows and Ctrl+Z are the field's
+  // own, and on macOS so are the Option letters (Option types there).
+  //
+  //   Alt+N / A / O / D   add a step, Auto, open in analyser, decode the
+  //                       selection (in a field too, not on macOS)
+  //   Alt+Up / Down       previous / next card; Up / Down on a card too
+  //   Alt+Shift+Up / Down move the step
+  //   Alt+Backspace       remove the step; Delete / Backspace on a card too
+  //   Enter on a card     into the field Esc left, else its first
+  //                       parameter, else its output
+  //   Esc                 closes the picker; else leaves a field for its card
+  //   Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl+Y   undo, redo
+  //
+  // A chord with AltGraph (or Ctrl with Alt: AltGr on Windows) and text
+  // being composed (an input method) are never shortcuts. A key held
+  // down removes one step, not one for each repeat.
+
+  // macOS or iOS: the one place the scratchpad asks (a test overrides it
+  // on the app).
+  _scratchIsMac() {
+    const n = typeof navigator !== 'undefined' ? navigator : null;
+    if (!n) return false;
+    const p = (n.userAgentData && n.userAgentData.platform) || n.platform || '';
+    return /mac|iphone|ipad|ipod/i.test(p);
+  },
+
+  _scratchAlt() {
+    return this._scratchIsMac() ? 'Option' : 'Alt';
+  },
+
+  // The keyboard button: Settings, Help, at the scratchpad's keys.
+  _scratchKeysHelp() {
+    this._openSettingsDialog('help');
+    const h = document.getElementById('help-scratch-keys');
+    if (h) h.scrollIntoView({ block: 'start' });
+  },
+
+  // A dialog or a menu of the page is open (not the picker).
+  _scratchPageOverlay(s) {
+    const sel = '.settings-overlay, .help-overlay, .yara-overlay, [role="dialog"], [role="alertdialog"], [role="menu"]';
+    for (const el of document.querySelectorAll(sel)) {
+      if (s.root.contains(el)) continue;
+      if (el.classList.contains('hidden') || !el.getClientRects().length) continue;
+      return true;
+    }
+    return false;
+  },
+
+  // A field that takes typed text or arrows: a text area, a text input,
+  // a select.
+  _scratchIsField(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag !== 'INPUT') return false;
+    return !/^(?:checkbox|radio|button|submit|reset|file|range|color|image)$/i.test(el.type || '');
+  },
+
+  // The browser's own undo or redo key (Ctrl or Cmd with Z, Shift or not;
+  // Ctrl+Y), whichever platform this is.
+  _scratchNativeUndoKey(e) {
+    if (e.altKey || e.ctrlKey === e.metaKey) return false;
+    const k = (e.key || '').toLowerCase();
+    return k === 'z' || (k === 'y' && e.ctrlKey && !e.shiftKey);
+  },
+
+  // A field whose own undo the browser's undo key is: a text area or a
+  // text input that can be typed in, an editable element. (The browser
+  // keeps one undo list for the page: in a read-only field the key would
+  // undo typing elsewhere.)
+  _scratchIsTextField(el) {
+    if (!el) return false;
+    if (el.isContentEditable) return true;
+    return el.tagName !== 'SELECT' && !el.readOnly && !el.disabled && this._scratchIsField(el);
+  },
 
   _scratchKey(s, e) {
-    // The page's one-letter shortcuts are for the analyser.
-    if (!e.altKey && !e.ctrlKey && !e.metaKey && e.target && e.target.tagName === 'SELECT') e.stopPropagation();
-    if (!e.altKey || e.ctrlKey || e.metaKey) return;
-    const st = s.recipe.steps[s.current];
-    let done = true;
-    switch (e.code) {
-      case 'KeyN': this._scratchPicker(s, s.root.querySelector('.sp-add'), {}); break;
-      case 'KeyA': this._scratchAuto(s); break;
-      case 'KeyO': this._scratchOpenOutput(s, s.current); break;
-      case 'KeyD': {
-        const bar = s.els.selBar;
-        if (bar && !bar.classList.contains('hidden')) this._scratchPicker(s, bar, { selection: true });
-        else this._toast('Select part of an output first', 'info');
-        break;
-      }
-      case 'ArrowUp':
-      case 'ArrowDown': {
-        const d = e.code === 'ArrowUp' ? -1 : 1;
-        if (e.shiftKey && st) this._scratchMoveStep(s, st.id, d);
-        else {
-          this._scratchSelect(s, s.current + d);
-          const cur = s.recipe.steps[s.current];
-          const el = cur ? s.cards.get(cur.id).el : s.els.inputCard;
-          el.focus({ preventScroll: false });
-        }
-        break;
-      }
-      case 'Backspace': if (st) this._scratchRemoveStep(s, st.id); break;
-      default: done = false;
+    if (this._scratchCurrent !== s || !s.root || !s.root.isConnected || e.defaultPrevented) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    const a = document.activeElement;
+    // While the scratchpad is shown, the browser's own undo acts only on
+    // the text field that has focus: with focus anywhere else (a page
+    // control, under a dialog or a menu, the body) it would undo typing
+    // in a field of the scratchpad behind it. An undo key the scratchpad
+    // does not take below is stopped here, at the end of this call.
+    const stopUndo = this._scratchNativeUndoKey(e) && !this._scratchIsTextField(a);
+    try {
+      this._scratchKeyAct(s, e, a);
+    } finally {
+      if (stopUndo && !e.defaultPrevented) e.preventDefault();
     }
-    if (done) { e.preventDefault(); e.stopPropagation(); }
+  },
+
+  _scratchKeyAct(s, e, a) {
+    const inside = !!a && s.root.contains(a);
+    if (!inside && a && a !== document.body && a !== document.documentElement) return;
+    const field = inside && this._scratchIsField(a);
+    const picker = this._scratchPickerEl;
+    const inPicker = !!picker && picker.contains(a);
+    const cardEl = inside && !inPicker ? a.closest('.sp-card') : null;
+    const onCard = !!cardEl && a === cardEl;
+    const altGr = !!(e.getModifierState && e.getModifierState('AltGraph'));
+    const mac = this._scratchIsMac();
+    const plain = !e.altKey && !e.ctrlKey && !e.metaKey;
+    const st = s.recipe.steps[s.current];
+    let act = null;
+    if (e.key === 'Escape' && plain && !e.shiftKey) {
+      if (picker) act = () => this._scratchClosePicker(true);
+      else if (field && cardEl) act = () => { s.escFrom = a; cardEl.focus({ preventScroll: true }); };
+    } else if (altGr) {
+      // AltGr types: never a shortcut.
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      // Option types letters on macOS: in a field they are its own.
+      const letters = !e.shiftKey && (!(field || inPicker) || !mac);
+      switch (e.code) {
+        case 'KeyN': if (letters) act = () => this._scratchPicker(s, s.root.querySelector('.sp-add'), {}); break;
+        case 'KeyA': if (letters && !inPicker) act = () => this._scratchAuto(s); break;
+        case 'KeyO': if (letters && !inPicker) act = () => this._scratchOpenOutput(s, s.current); break;
+        case 'KeyD': if (letters && !inPicker) act = () => this._scratchDecodeKey(s); break;
+        case 'ArrowUp':
+        case 'ArrowDown': {
+          if (field || inPicker) break;
+          const d = e.code === 'ArrowUp' ? -1 : 1;
+          if (e.shiftKey) { if (st) act = () => this._scratchMoveStep(s, st.id, d); }
+          else act = () => this._scratchGo(s, s.current + d);
+          break;
+        }
+        case 'Backspace': if (!field && !inPicker && !e.shiftKey && !e.repeat && st) act = () => this._scratchRemoveStep(s, st.id); break;
+        default: break;
+      }
+    } else if (!e.altKey && (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) {
+      // Undo and redo of the recipe; in a field, the field's own.
+      const k = (e.key || '').toLowerCase();
+      if (!field && !inPicker) {
+        if (k === 'z') act = () => this._scratchUndo(s, e.shiftKey);
+        else if (k === 'y' && !mac && !e.shiftKey) act = () => this._scratchUndo(s, true);
+      }
+    } else if (plain && onCard && !e.shiftKey) {
+      const cst = cardEl === s.els.inputCard ? null : s.recipe.steps.find(x => String(x.id) === cardEl.dataset.stepId) || null;
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        const i = this._scratchIndex(s, cst);
+        act = () => this._scratchGo(s, i + (e.key === 'ArrowUp' ? -1 : 1));
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && cst && !e.repeat) act = () => this._scratchRemoveStep(s, cst.id);
+      else if (e.key === 'Enter') act = () => this._scratchEnterCard(s, cardEl);
+    }
+    if (act && !this._scratchPageOverlay(s)) {
+      e.preventDefault();
+      e.stopPropagation();
+      act();
+      return;
+    }
+    // A letter typed in a select picks an option: not the page's keys.
+    if (plain && inside && a.tagName === 'SELECT') e.stopPropagation();
+  },
+
+  // Make card `index` current (-1: the input) and give it focus.
+  _scratchGo(s, index) {
+    this._scratchSelect(s, index);
+    const el = this._scratchCardEl(s, s.current);
+    if (!el) return;
+    if (s.escFrom && !el.contains(s.escFrom)) s.escFrom = null;
+    el.focus({ preventScroll: true });
+    this._scratchInView(s, el);
+  },
+
+  // Enter on a card: back into the field Esc left it from, else its
+  // first parameter, else its output's text area.
+  _scratchEnterCard(s, cardEl) {
+    const back = s.escFrom;
+    s.escFrom = null;
+    const usable = (el) => !!el && el.isConnected && cardEl.contains(el) && !el.disabled && el.getClientRects().length > 0;
+    let to = usable(back) ? back : null;
+    if (!to) {
+      for (const el of cardEl.querySelectorAll('.sp-params input, .sp-params select')) {
+        if (usable(el)) { to = el; break; }
+      }
+    }
+    if (!to) {
+      const ta = cardEl.querySelector('.sp-out textarea');
+      if (usable(ta)) to = ta;
+    }
+    if (to) to.focus({ preventScroll: true });
+  },
+
+  // Alt+D: the picker for the selection, when an output has one.
+  _scratchDecodeKey(s) {
+    const bar = s.els.selBar;
+    if (bar && !bar.classList.contains('hidden')) this._scratchPicker(s, bar, { selection: true });
+    else this._toast('Select part of an output first', 'info');
   },
 });
