@@ -1371,7 +1371,8 @@ test('two evaluations: the second runs on an allowance of its own, leaves the fi
     assert.equal(bq.maxSteps, 5000000);
     assert.equal(bq.spent, null);
     assert.ok(Math.abs(bq.deadline - bq.away - dl) < 0.001, bq.deadline + ' ' + bq.away + ' ' + dl);
-    assert.ok(bq.model.steps >= steps - Math.floor(steps / 4) - 64, String(bq.model.steps));
+    // (A quarter at most, and one charge past it: reading the text is one.)
+    assert.ok(bq.model.steps >= steps - Math.floor(steps / 4) - Math.ceil(large.length / 64) - 1024, String(bq.model.steps));
   }
   // The first spends the file's budget: the second still runs, on its
   // own, and the file's budget stays spent as the first left it.
