@@ -1391,6 +1391,7 @@ test('a number, or a number\'s text, that the script\'s own callback returns car
     'var a = t.split(",").map(parseFloat); sh.Run("timeout /t " + a.map(function (v) { return v.toFixed(0); }).join(""), 0, true);',
     'var m = t.split(";").map(function (r) { return r.split(",").map(Number); }); sh.Run("timeout /t " + m[0][0], 0, true);',
     'function num(s) { return parseInt(s, 10); } var a = t.split(",").map(num); sh.Run("timeout /t " + a[1], 0, true);',
+    'var m = t.split(";").slice(1).map(function (r) { return r.split(",").map(Number); }); sh.Run("timeout /t " + m[0][1], 0, true);',
   ]) {
     assert.deepEqual(run(XHR + T + t).said, [], t);
     const f = evalFinding(await scan(XHR + T + t));

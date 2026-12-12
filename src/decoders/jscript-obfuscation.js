@@ -6764,8 +6764,9 @@ const JsEval = (() => {
       if (isUnk(u) && u !== r && (NUM_FNS.has(name) || SEARCH_FNS.has(name))) u.num = true;
       else if (isUnk(u) && u !== r && (name === 'split' || name === 'match' || name === 'exec' || (arrIn && (ARR_FNS.has(name) || name === 'sort')))) u.arr = true;
       else if (isUnk(u) && u !== r && STR_FNS.has(name)) u.str = true;
-      // (Strings, each: what a string cut in pieces gives, `probe`.)
-      if (isUnk(u) && u !== r && u.arr && !Object.isFrozen(u) && (name === 'split' || name === 'match')) u.strs = true;
+      // (Strings, each: what a string cut in pieces gives, and a cut or
+      // another order of those, `probe`.)
+      if (isUnk(u) && u !== r && u.arr && !Object.isFrozen(u) && (name === 'split' || name === 'match' || (isUnk(o) && o.strs === true && (name === 'slice' || name === 'filter' || name === 'reverse' || name === 'sort')))) u.strs = true;
       // (Numbers only: mapped by a built-in that gives a number, or by a
       // function of the script's own that does, `probe`; cut from numbers
       // only, or those sorted, whatever the comparator, `numsIn`.)
