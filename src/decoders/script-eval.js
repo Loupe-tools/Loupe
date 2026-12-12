@@ -2337,9 +2337,28 @@ Object.assign(EncodedContentDetector.prototype, {
     return severity;
   },
 
+  // A candidate kept for what the second evaluation of a JScript run
+  // gives alone (`own`): the time its finding takes is the allowance's
+  // of the second evaluations, as the time of everything only they give
+  // (`_scriptEvalAway`, which the parts timed inside have used already).
+  async _scriptEvalOwn(cand, sourceText) {
+    const eb = this._scriptEvalBudget();
+    const away = eb.away, t0 = ScriptEval.now();
+    this._scriptEvalOwnRunning = true;
+    try { return await this._processScriptEvalCandidate(cand, sourceText); } finally {
+      this._scriptEvalOwnRunning = false;
+      const took = ScriptEval.now() - t0 - (eb.away - away);
+      if (took > 0) {
+        eb.spentAway(took);
+        if (this._finderBudget) this._finderBudget.start += took;
+      }
+    }
+  },
+
   // One finding per evaluated script, its Execute / eval layers under it.
   async _processScriptEvalCandidate(cand, sourceText) {
     if (!cand || typeof cand.deobfuscated !== 'string') return null;
+    if (cand.own && !this._scriptEvalOwnRunning) return this._scriptEvalOwn(cand, sourceText);
     // What only the second evaluation of a JScript run found (`added`:
     // the last of the candidate's layers and resolved strings, the
     // layers only it ran and their code) is read apart from the rest,
@@ -2351,7 +2370,11 @@ Object.assign(EncodedContentDetector.prototype, {
     // cmd.exe and PowerShell evaluators), the decoders', the finders'
     // clock (`_scriptEvalAway`) and the room the file's layers have
     // (`layerRoom`; these layers have a room of their own).
-    const more = cand.added && (cand.added.layers > 0 || cand.added.resolved > 0) ? cand.added : null;
+    // A candidate kept for the second evaluation's sake alone (`own`) is
+    // all the second's: the strings the first resolved in it too, which
+    // without the second no one would have read.
+    const more = cand.own ? { layers: (cand.layers || []).length, resolved: (cand.resolved || []).length }
+      : cand.added && (cand.added.layers > 0 || cand.added.resolved > 0) ? cand.added : null;
     const first = more ? Object.assign({}, cand, { layers: cand.layers.slice(0, cand.layers.length - more.layers), resolved: cand.resolved.slice(0, cand.resolved.length - more.resolved) }) : cand;
     const second = more ? { layers: cand.layers.slice(cand.layers.length - more.layers), resolved: cand.resolved.slice(cand.resolved.length - more.resolved) } : null;
     const nov = this._scriptEvalNovelty(first, sourceText);
@@ -2385,8 +2408,8 @@ Object.assign(EncodedContentDetector.prototype, {
     });
     const revealed = nov.iocs.length > 0 || ScriptEval.telling(nov.keywords) || launched.some(f => f.severity !== 'info') || said.length > 0
       || (!!nov2 && (nov2.iocs.length > 0 || ScriptEval.telling(nov.keywords.concat(nov2.keywords))));
-    const tableOnly = !revealed && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
-    if (!revealed && !tableOnly) { this._scriptEvalStopNote(cand); return null; }
+    const tableOnly = !revealed && !cand.own && ((cand.computedKeys || 0) >= 5 || (cand.builtNames || 0) >= 1 || launched.length > 0);
+    if (!revealed && !tableOnly) { if (!cand.own) this._scriptEvalStopNote(cand); return null; }
     const L = SCRIPT_LANGS[cand.lang] || SCRIPT_LANGS.js;
     const langName = L.name;
     const cls = { type: langName, ext: L.ext };

@@ -9962,8 +9962,16 @@ Object.assign(EncodedContentDetector.prototype, {
       // (Nor one with a dropper's shapes whose second evaluation did not
       // run or ended early: the report's Evaluation facts say so,
       // `_scriptEvalKeepBehaviour`.)
-      if (r.text === raw && !r.layers.length && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece) && !r.effects.length && !r.needs.length && !(m && m.stopped && told)) return;
+      // (`own`: a candidate kept for what the second evaluation gives
+      // alone, which the first evaluation's result would not have kept:
+      // nothing of it is handed to an evaluator or a decoder, and
+      // reading it takes nothing from what the file evaluates next,
+      // `_processScriptEvalCandidate`.)
+      const mine = r.layers.length - (r.added ? r.added.layers : 0);
+      const kept = !(r.text === raw && !mine && !r.stopped && !r.counts.loopsCut && !keepAll && !r.resolved.some(x => x && x.piece));
+      if (!kept && !r.added && !r.effects.length && !r.needs.length && !(m && m.stopped && told)) return;
       out.push({
+        own: !kept,
         type: 'script-eval', lang: 'js', technique: 'JScript deobfuscation',
         raw, offset: reg.s, length: reg.e - reg.s,
         deobfuscated: r.text, layers: r.layers, resolved: r.resolved, stopped: r.stopped,
